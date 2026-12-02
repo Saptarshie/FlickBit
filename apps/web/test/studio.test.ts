@@ -216,6 +216,84 @@ describe('POST /api/studio/generate', () => {
     expect(job).toMatchObject({ threadId: null, prompt: '', studioRequest: null, error: null });
   });
 
+  it('resumes the saved plan of a failed first build without paying for planning again', async () => {
+    const { MockAiProvider } = await import('@playloop/ai');
+    const generate = MockAiProvider.prototype.generateText;
+    const spy = vi.spyOn(MockAiProvider.prototype, 'generateText').mockImplementation(async function (this: InstanceType<typeof MockAiProvider>, prompt, opts) {
+      if (opts?.stage === 'generating') throw new Error('Injected coder timeout');
+      return generate.call(this, prompt, opts);
+    });
+    const { POST } = await import('../app/api/studio/generate/route');
+    const thread = await import('../app/api/studio/thread/route');
+    const url = 'http://localhost:3000/api/studio';
+    const start = (body: unknown) => POST(new NextRequest(`${url}/generate`, { method: 'POST', body: JSON.stringify(body) }));
+    const brief = 'Tap traffic signals to clear an intersection';
+    try {
+      const first = await (await start({ prompt: brief, templateId: 'tap-runner', thinking: 'medium' })).text();
+      expect(first).toContain('Injected coder timeout');
+      const { threadId, traceId } = JSON.parse(first.match(/event: session\ndata: ([^\n]+)/)?.[1] ?? '{}');
+      const restored = await thread.GET(new NextRequest(`${url}/thread?threadId=${threadId}`), undefined as never);
+      expect((await restored.json()).data.lastBuild).toMatchObject({ id: traceId, resumeStage: 'generating' });
+      expect((await start({ prompt: 'continue', threadId })).status).toBe(409);
+      spy.mockClear();
+      const response = await start({ prompt: 'continue', threadId, resumeJobId: traceId, templateId: 'snake' });
+      expect(response.status).toBe(200);
+      expect(await response.text()).toContain('Resuming saved build');
+      expect(spy.mock.calls.map(([, opts]) => opts?.stage)).toEqual(['generating']);
+      expect(spy.mock.calls[0]?.[0]).toContain(brief);
+      expect(spy.mock.calls[0]?.[0]).toContain('Archetype: tap-runner');
+      expect((await start({ prompt: 'continue', threadId, resumeJobId: traceId })).status).toBe(409);
+    } finally { spy.mockRestore(); }
+  });
+
+  it('rejects a late checkpoint from an attempt reclaimed by a newer build', async () => {
+    const { MockAiProvider } = await import('@playloop/ai');
+    const { resetGenerationQuota } = await import('../src/lib/generation-quota');
+    resetGenerationQuota();
+    const generate = MockAiProvider.prototype.generateText;
+    let reachedCoder!: () => void;
+    const paused = new Promise<void>((resolve) => { reachedCoder = resolve; });
+    let releaseCoder!: () => void;
+    const released = new Promise<void>((resolve) => { releaseCoder = resolve; });
+    let coderCalls = 0;
+    const spy = vi.spyOn(MockAiProvider.prototype, 'generateText').mockImplementation(async function (this: InstanceType<typeof MockAiProvider>, prompt, opts) {
+      if (opts?.stage === 'generating' && ++coderCalls === 1) {
+        reachedCoder();
+        await released;
+      }
+      return generate.call(this, prompt, opts);
+    });
+    const { POST } = await import('../app/api/studio/generate/route');
+    const url = 'http://localhost:3000/api/studio/generate';
+    const start = (body: unknown) => POST(new NextRequest(url, { method: 'POST', body: JSON.stringify(body) }));
+    const brief = 'Late writer fixture: tap the signal to release traffic';
+    let oldResponse: Promise<string> | undefined;
+    try {
+      oldResponse = (await start({ prompt: brief })).text();
+      await paused;
+      const [old] = await db.select().from(schema.generationJobs).where(eq(schema.generationJobs.prompt, brief));
+      expect(old.studioCheckpoint).toMatchObject({ spec: expect.any(Object) });
+      const resume = { prompt: brief, threadId: old.threadId, resumeJobId: old.id };
+      expect((await start(resume)).status).toBe(409);
+      await db.update(schema.generationJobs).set({ createdAt: new Date(0) }).where(eq(schema.generationJobs.id, old.id));
+      const [a, b] = await Promise.all([start(resume), start(resume)]);
+      expect([a.status, b.status].sort()).toEqual([200, 409]);
+      const result = await (a.ok ? a : b).text();
+      expect(result).toContain('event: complete');
+      releaseCoder();
+      expect(await oldResponse).not.toContain('event: complete');
+      const rows = await db.select().from(schema.generationJobs).where(eq(schema.generationJobs.threadId, old.threadId));
+      expect(rows).toHaveLength(2);
+      expect(rows).toContainEqual(expect.objectContaining({ id: old.id, stage: 'superseded', status: 'canceled', studioCheckpoint: null, resultVersionId: null }));
+      expect(rows).toContainEqual(expect.objectContaining({ status: 'succeeded', resultVersionId: expect.any(String), studioCheckpoint: null }));
+      expect(coderCalls).toBe(2);
+    } finally {
+      releaseCoder();
+      await oldResponse;
+      spy.mockRestore();
+    }
+  }, 15_000);
+
   it('deletes the chat without deleting the post', async () => {
     const thread = await import('../app/api/studio/thread/route');
     const api = await import('../app/api/games/[id]/route');

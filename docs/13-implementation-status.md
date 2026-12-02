@@ -3,6 +3,11 @@
 Update this file at every commit. The next implementing agent resumes from here.
 Task IDs come from 10-roadmap-tasks.md.
 
+## Studio recovery — 2026-12-03
+
+- Checkpointed server pipeline: recover the latest unfinished build with its original intent, source and completed stages. Automatic repairs apply bounded local edits, not whole-file or whole-scene replacements.
+- Not deployed to the running local stack in this pass. Before release, apply `0005_studio_checkpoints`, build and switch the web process when no user job is running. See [verified results and known limits](development_docs/studio-reliability.md).
+
 ## Done (run it: real dev stack, real feed, real LLM, embeddings)
 
 **The app is now runnable with one command and works end-to-end.**

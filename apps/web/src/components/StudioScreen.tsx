@@ -19,14 +19,20 @@ type Turn = {
 
 type Stage = { stage: string; message: string; progressPercent?: number };
 type BuildBrief = { prompt: string; earlierBrief?: string; threadId?: string; model?: string | null; thinking?: string | null;
-  templateId?: string | null; imageKey?: string | null; forkedFromId?: string | null };
+  templateId?: string | null; imageKey?: string | null; forkedFromId?: string | null; resumeJobId?: string; restartFromBrief?: boolean };
 type Question = { id: string; question: string; options?: string[] };
+type BuildRecovery = { id: string; status: string; request: BuildBrief | null; traceId: string | null;
+  error: { message?: string; pendingSha?: string } | null; resumeStage: string | null; active: boolean; canRestart: boolean };
+const STAGE_LABELS: Record<string, string> = {
+  spec: 'planning', design: 'art direction', generating: 'coding', validating: 'verification',
+  repairing: 'targeted repair', reviewing: 'quality review', metadata: 'metadata', delivery: 'publishing',
+};
 type RestoredThread = {
   threadId: string;
   game: { id: string; title: string; tags: string[]; publishedVersionId: string | null } | null;
   messages: Array<Turn & { details: (BuildBrief & { questions: Question[] }) | null }>;
   versions: Array<{ id: string; versionNo: number; artifactUrl: string }>;
-  lastBuild: { status: string; request: BuildBrief | null; traceId: string | null; error: { message?: string; pendingSha?: string } | null } | null;
+  lastBuild: BuildRecovery | null;
   nextPage: number | null;
 };
 
@@ -66,11 +72,7 @@ const TEMPLATES = [
 ];
 
 /**
- * Studio: a stateful chat with the game team.
- *
- * The first message creates a game; every message after that is a follow-up
- * turn (gameId is sent along, so the model edits the current build instead of
- * starting over). Turns, artifacts and QA notes persist in the database.
+ * Studio: private conversation, published versions, and unfinished build recovery.
  */
 export function StudioScreen() {
   const searchParams = useSearchParams();
@@ -92,6 +94,8 @@ export function StudioScreen() {
   const [checking, setChecking] = useState(false);
   const [clarifying, setClarifying] = useState<BuildBrief | null>(null);
   const [failedBrief, setFailedBrief] = useState<BuildBrief | null>(null);
+  const [recovery, setRecovery] = useState<BuildRecovery | null>(null);
+  const [needsCheck, setNeedsCheck] = useState(false);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [prompt, setPrompt] = useState('');
   const [templateId, setTemplateId] = useState('');
@@ -139,6 +143,15 @@ export function StudioScreen() {
     }
   };
 
+  const restoreRecovery = useCallback((last: BuildRecovery, ownerThread: string) => {
+    setRecovery(last);
+    setNeedsCheck(false);
+    setFailedBrief(last.request ? { ...last.request, threadId: ownerThread } : null);
+    setTraceId(last.traceId);
+    setPublishRetry(last.error?.pendingSha ? { sha: last.error.pendingSha, jobId: last.id } : null);
+    setErrorMsg(last.active ? 'The last attempt is still running or stopping. Check its status before sending another build.' : last.error?.message ?? null);
+  }, []);
+
   useEffect(() => {
     if (!initialThreadId) return;
     const controller = new AbortController();
@@ -155,21 +168,17 @@ export function StudioScreen() {
         setTags(data.game.tags.join(', '));
       }
       const question = data.messages.at(-1)?.details;
-      if (question?.questions?.length) {
+      if (data.lastBuild && data.lastBuild.status !== 'succeeded') {
+        restoreRecovery(data.lastBuild, data.threadId);
+      } else if (question?.questions?.length) {
         setClarifying({ ...question, threadId: data.threadId });
         setQuestions(question.questions);
-      } else if (data.lastBuild && data.lastBuild.status !== 'succeeded') {
-        if (data.lastBuild.request) setFailedBrief({ ...data.lastBuild.request, threadId: data.threadId });
-        setTraceId(data.lastBuild.traceId);
-        if (data.lastBuild.error?.pendingSha) setPublishRetry({ sha: data.lastBuild.error.pendingSha, jobId: data.lastBuild.traceId ?? undefined });
-        setErrorMsg(data.lastBuild.error?.message ?? (data.lastBuild.status === 'running'
-          ? 'The last build did not report a result yet. The brief is saved.' : 'The last build stopped. You can retry the saved brief.'));
       }
     }).catch((err) => {
       if (!controller.signal.aborted) setHistoryError(err instanceof Error ? err.message : 'Could not reopen this chat.');
     }).finally(() => { if (!controller.signal.aborted) setLoadingThread(false); });
     return () => controller.abort();
-  }, [initialThreadId]);
+  }, [initialThreadId, restoreRecovery]);
 
   async function loadOlderTurns() {
     if (!threadId || olderTurns === null || loadingOlder) return;
@@ -258,7 +267,7 @@ export function StudioScreen() {
 
   const submit = async (event?: React.FormEvent) => {
     event?.preventDefault();
-    if (abortRef.current || uploading || loadingThread || historyError) return;
+    if (abortRef.current || uploading || loadingThread || historyError || retrying) return;
 
     if (clarifying) {
       const answered = questions.map((q) => ({ question: q.question, answer: answers[q.id]?.trim() ?? '' }));
@@ -275,7 +284,7 @@ export function StudioScreen() {
     if (!asked) return;
     const attempt: BuildBrief = { prompt: asked, threadId: threadId ?? undefined,
       earlierBrief: !gameId ? failedBrief?.earlierBrief ?? failedBrief?.prompt : undefined };
-    if (gameId || remixId) {
+    if ((gameId || remixId) && !recovery && !needsCheck) {
       void runGeneration(attempt);
       return;
     }
@@ -284,8 +293,8 @@ export function StudioScreen() {
     abortRef.current = controller;
     setChecking(true);
     setErrorMsg(null);
-    setPublishRetry(null);
     let ready = false;
+    let resume: BuildBrief | null = null;
     try {
       const res = await fetch('/api/studio/clarify', {
         method: 'POST',
@@ -297,13 +306,21 @@ export function StudioScreen() {
         const error = await res.json().catch(() => null);
         throw new Error(error?.error?.message ?? `Could not check the brief (${res.status}).`);
       }
-      const body = (await res.json()) as { ready: boolean; questions: Question[]; threadId?: string };
+      const body = (await res.json()) as { ready: boolean; questions: Question[]; threadId?: string;
+        recovery?: BuildRecovery; resumeJobId?: string };
       if (controller.signal.aborted) return;
       if (body.threadId) {
         attempt.threadId = body.threadId;
         rememberThread(body.threadId);
       }
-      if (!body.ready && body.questions?.length > 0) {
+      if (body.recovery && body.threadId) {
+        restoreRecovery(body.recovery, body.threadId);
+        if (body.resumeJobId && body.recovery.request) {
+          resume = { ...body.recovery.request, threadId: body.threadId, resumeJobId: body.resumeJobId };
+        } else if (body.recovery.resumeStage && !body.recovery.error?.pendingSha) {
+          setErrorMsg('Use Resume build to continue without changes. For a different brief, open a new chat.');
+        }
+      } else if (!body.ready && body.questions?.length > 0) {
         setClarifying(attempt);
         setQuestions(body.questions);
         setAnswers({});
@@ -313,9 +330,7 @@ export function StudioScreen() {
           { id: `desk-${Date.now()}`, role: 'assistant', content: 'Before I build: ' + body.questions.map((q) => q.question).join(' ') },
         ]);
         setPrompt('');
-      } else {
-        ready = true;
-      }
+      } else ready = body.ready;
     } catch (err) {
       if (!controller.signal.aborted) setErrorMsg(err instanceof Error ? err.message : 'Could not check the brief. Try again.');
     } finally {
@@ -324,13 +339,13 @@ export function StudioScreen() {
         setChecking(false);
       }
     }
-    if (ready && !controller.signal.aborted) void runGeneration(attempt);
+    if (!controller.signal.aborted && (resume || ready)) void runGeneration(resume ?? attempt);
   };
 
   const stop = () => abortRef.current?.abort();
 
   const runGeneration = async (attempt: BuildBrief) => {
-    if (abortRef.current) return;
+    if (abortRef.current || retrying) return;
     const asked = attempt.prompt;
     const request: BuildBrief = { ...attempt, threadId: attempt.threadId ?? threadId ?? undefined,
       templateId: attempt.templateId === undefined ? templateId || null : attempt.templateId,
@@ -340,11 +355,14 @@ export function StudioScreen() {
     const controller = new AbortController();
     abortRef.current = controller;
     setIsGenerating(true);
-    setStage({ stage: 'spec', message: 'Waking the team…' });
+    setStage(attempt.resumeJobId && !attempt.restartFromBrief
+      ? { stage: 'resuming', message: 'Opening the saved build…' }
+      : { stage: 'spec', message: 'Waking the team…' });
     setElapsed(0);
     setErrorMsg(null);
     setPublishRetry(null);
     setTraceId(null);
+    setNeedsCheck(false);
 
     const userTurn: Turn = {
       id: `local-${Date.now()}`,
@@ -352,8 +370,9 @@ export function StudioScreen() {
       content: asked,
       imagePreview: imagePreview ?? undefined,
     };
-    setTurns((prev) => [...prev, userTurn]);
+    if (!attempt.resumeJobId) setTurns((prev) => [...prev, userTurn]);
     setPrompt('');
+    let currentJobId: string | undefined;
 
     try {
       const res = await fetch('/api/studio/generate', {
@@ -392,6 +411,8 @@ export function StudioScreen() {
             rememberThread(data.threadId);
             request.threadId = data.threadId;
             setTraceId(data.traceId);
+            currentJobId = data.jobId ?? data.traceId;
+            setRecovery(null);
           } else if (eventName === 'progress') {
             setStage({ stage: data.stage, message: data.message, progressPercent: data.progressPercent });
           } else if (eventName === 'complete') {
@@ -425,6 +446,7 @@ export function StudioScreen() {
             setImageKey(null);
             setImagePreview(null);
             setFailedBrief(null);
+            setRecovery(null);
             return;
           } else if (eventName === 'error') {
             const failure = new Error(data.message ?? 'Generation failed') as Error & { payload?: unknown };
@@ -433,7 +455,7 @@ export function StudioScreen() {
           }
         }
       }
-      throw new Error('The build stream ended before a result arrived. Your brief was kept; retry when ready.');
+      throw new Error('The build stream ended before a result arrived. Check the saved attempt before retrying.');
     } catch (err) {
       setFailedBrief(request);
       if (controller.signal.aborted) {
@@ -441,15 +463,22 @@ export function StudioScreen() {
         // list looking like the build simply vanished.
         setTurns((prev) => [
           ...prev,
-          { id: `stop-${Date.now()}`, role: 'assistant', content: 'Stopped waiting for this build. You can retry the brief.' },
+          { id: `stop-${Date.now()}`, role: 'assistant', content: 'Stopped waiting. Check the saved attempt to see what can resume.' },
         ]);
+        setNeedsCheck(true);
         return;
       }
       const message = err instanceof Error ? err.message : 'Generation failed';
-      const payload = (err as { payload?: { code?: string; sha?: string; traceId?: string } }).payload;
+      const payload = (err as { payload?: { code?: string; sha?: string; traceId?: string; jobId?: string; resumeStage?: string | null } }).payload;
       if (payload?.traceId) setTraceId(payload.traceId);
       setErrorMsg(message);
-      if (payload?.code === 'publish_failed' && payload.sha) setPublishRetry({ sha: payload.sha, jobId: payload.traceId });
+      const jobId = payload?.jobId ?? currentJobId;
+      if (jobId && payload && 'resumeStage' in payload) {
+        setRecovery({ id: jobId, status: 'failed', request, active: false, traceId: payload.traceId ?? null,
+          resumeStage: payload.resumeStage ?? null, canRestart: !payload.resumeStage && !payload.sha,
+          error: { message, pendingSha: payload.sha } });
+        if (payload.code === 'publish_failed' && payload.sha) setPublishRetry({ sha: payload.sha, jobId });
+      } else setNeedsCheck(Boolean(request.threadId));
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null;
@@ -485,6 +514,7 @@ export function StudioScreen() {
       setVersionNo(body.data.versionNo);
       setArtifactUrl(body.data.artifactUrl);
       setFailedBrief(null);
+      setRecovery(null);
       setPublishRetry(null);
       setErrorMsg(null);
       setTurns((prev) => [
@@ -629,11 +659,13 @@ export function StudioScreen() {
           </div>
         ) : null}
 
-        {errorMsg ? (
+        {(errorMsg || recovery || needsCheck) && !isGenerating ? (
           <div role="alert" className="mx-auto mt-3 max-w-lg rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-[11px] text-red-200">
-            <p className="font-semibold">Build failed</p>
+            <p className="font-semibold">{needsCheck || recovery?.active ? 'Check build status' : 'Build needs attention'}</p>
             {traceId ? <p className="break-all text-[11px] text-neutral-400">Build reference: {traceId}</p> : null}
             <p className="break-words">{errorMsg}</p>
+            {recovery?.resumeStage && !publishRetry && !needsCheck ? <p>Saved progress. Next: {STAGE_LABELS[recovery.resumeStage] ?? recovery.resumeStage}.</p> : null}
+            {recovery?.canRestart && !needsCheck ? <p>No build checkpoint exists. Rebuilding will start from the saved brief.</p> : null}
             <div className="mt-2 flex gap-2">
               {publishRetry ? (
                 <button
@@ -645,17 +677,21 @@ export function StudioScreen() {
                   {retrying ? 'Publishing…' : 'Retry publishing'}
                 </button>
               ) : null}
-              {!publishRetry && failedBrief ? (
-                <button type="button" disabled={isGenerating || checking} onClick={() => void runGeneration(failedBrief)}
+              {!publishRetry && !needsCheck && failedBrief && recovery && (recovery.resumeStage || recovery.canRestart) ? (
+                <button type="button" disabled={isGenerating || checking} onClick={() => void runGeneration({ ...failedBrief,
+                  resumeJobId: recovery.id, restartFromBrief: recovery.canRestart })}
                   className="rounded-lg bg-indigo-600 px-2 py-1 text-[11px] font-semibold disabled:opacity-50">
-                  Retry last brief
+                  {recovery.canRestart ? 'Rebuild from saved brief' : recovery.resumeStage === 'delivery' ? 'Retry publishing' : 'Resume build'}
                 </button>
+              ) : null}
+              {(needsCheck || recovery?.active) && threadId ? (
+                <button type="button" disabled={isGenerating || checking} onClick={() => window.location.reload()}
+                  className="rounded-lg bg-indigo-600 px-2 py-1 text-[11px] font-semibold disabled:opacity-50">Check saved attempt</button>
               ) : null}
               <button
                 type="button"
                 onClick={() => {
                   setErrorMsg(null);
-                  setPublishRetry(null);
                 }}
                 className="rounded-lg bg-neutral-800 px-2 py-1 text-[11px] hover:bg-neutral-700"
               >

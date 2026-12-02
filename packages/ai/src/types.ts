@@ -134,8 +134,47 @@ export type GeneratedGame = {
   visual?: VisualReview | null;
 };
 
+export type BuildChecks = {
+  sourceSha256: string;
+  policy: string;
+  report: ValidationResult;
+  smoke: SmokeSummary | null;
+  playtest: PlaytestSummary | null;
+  defects: string[];
+};
+
+/** Private, versioned execution state; never sent to the browser. */
+export type BuildCheckpoint = {
+  version: 1;
+  spec: GameSpec;
+  design?: GameDesign | null;
+  code?: string;
+  ludra?: import('./ludra').LudraGame;
+  required?: BuildChecks;
+  visual?: VisualReview | null;
+  review?: ReviewReport | null;
+  candidate?: { phase: 'required' | 'quality'; code: string; ludra?: import('./ludra').LudraGame; checks?: BuildChecks };
+  journal?: import('./plan').RepairNote[];
+  metadata?: GameMetadata;
+};
+
+export function checkpointStage(saved: BuildCheckpoint): PipelineStage | 'delivery' {
+  if (saved.metadata) return 'delivery';
+  if (saved.design === undefined) return 'design';
+  if (saved.code === undefined) return 'generating';
+  if (saved.candidate?.checks) return 'reviewing';
+  if (saved.candidate || !saved.required) return 'validating';
+  if (saved.required.defects.length || saved.review?.issues.some((issue) => issue.severity === 'critical') ||
+      saved.visual?.issues.some((issue) => issue.severity === 'critical')) return 'repairing';
+  return saved.review === undefined ? 'reviewing' : 'metadata';
+}
+
 export type GenerationOptions = {
   prompt: string;
+  checkpoint?: BuildCheckpoint;
+  saveCheckpoint?: (state: BuildCheckpoint) => Promise<void>;
+  /** Gate deployment identifier; change it when the external runner contract changes. */
+  verificationRevision?: string;
   /** Records every stage, model call and gate verdict for this build. */
   trace?: import('./trace').Trace;
   /** Overall generation deadline, independent of transport idle timeouts. */

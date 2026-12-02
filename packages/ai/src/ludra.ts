@@ -13,6 +13,7 @@
 import { validateScene } from '@ludra/core';
 import { buildLudraArtifact } from '@playloop/engines-ludra';
 import { validateLudraGame, type Diagnostic } from '@playloop/engines-ludra';
+import { applyExactEdits, LocalRepairError } from './repair';
 import type { AiProvider, GameSpec } from './types';
 
 export type LudraGame = {
@@ -267,43 +268,35 @@ export async function repairLudraGame(
   options: { maxRepairs?: number; spec?: GameSpec } = {},
 ): Promise<{ game: LudraGame; html: string; diagnostics: Diagnostic[]; attempts: number }> {
   const maxRepairs = options.maxRepairs ?? 2;
+  const source = JSON.stringify(game, null, 2);
   const issues = [
     'The game was built and played. Reviewers found these problems:',
     ...defects.map((d) => `- ${d}`),
     '',
-    'Fix them in the scene: change entity positions and components, add or remove entities, adjust',
-    'world gravity/lives, and rewrite scripts. Keep the manifest title unless the game changed.',
-    'Reply with the complete corrected JSON object (manifest, scene, scripts) and nothing else.',
+    'Fix only those defects. Preserve the existing game, including its identity and unrelated entities and scripts.',
+    'Return only a local patch: {"edits":[{"before":"small exact unique excerpt","after":"replacement"}]}.',
+    'Use at most 12 non-overlapping excerpts. Do not return a replacement scene.',
     '',
     'Current game:',
-    JSON.stringify(game, null, 2),
+    source,
   ].join('\n');
 
-  let raw = await provider.generateText(issues, { systemPrompt: LUDRA_SYSTEM_PROMPT, temperature: 0.3 });
-  for (let attempt = 1; ; attempt += 1) {
-    const parsed = parseLudraGame(raw);
-    if (parsed.ok) {
+  let diagnostic = '';
+  for (let attempt = 1; attempt <= maxRepairs; attempt += 1) {
+    const raw = await provider.generateText(diagnostic ? `${issues}\n\nPrevious patch rejected: ${diagnostic}` : issues,
+      { systemPrompt: 'You repair Ludra games using exact local patches on the existing JSON. Return patch JSON only.', temperature: 0.2 });
+    try {
+      const patched = applyExactEdits(source, raw);
+      // A patched document must parse as a whole; do not extract a valid prefix.
+      const parsed = parseLudraGame(JSON.stringify(JSON.parse(patched)));
+      if (!parsed.ok) { diagnostic = parsed.error; continue; }
       const check = checkLudraGame(parsed.game);
-      if (check.ok) {
-        return {
-          game: parsed.game,
-          html: buildLudraArtifact({ scene: parsed.game.scene, scripts: parsed.game.scripts, manifest: parsed.game.manifest }),
-          diagnostics: check.diagnostics,
-          attempts: attempt,
-        };
-      }
-      if (attempt >= maxRepairs) throw new LudraRepairError(`Ludra repair failed: ${check.diagnostics.map((d) => d.message).join('; ').slice(0, 480)}`);
-      raw = await provider.generateText(ludraRepairPrompt(parsed.game, check.diagnostics), {
-        systemPrompt: LUDRA_SYSTEM_PROMPT,
-        temperature: 0.2,
-      });
-    } else {
-      if (attempt >= maxRepairs) throw new LudraRepairError(`Ludra repair failed: ${parsed.error}`);
-      raw = await provider.generateText(
-        `${issues}\n\nYour previous reply could not be used: ${parsed.error}. Reply with ONE JSON object only.`,
-        { systemPrompt: LUDRA_SYSTEM_PROMPT, temperature: 0.2 },
-      );
+      if (!check.ok) { diagnostic = check.diagnostics.map((d) => d.message).join('; ').slice(0, 480); continue; }
+      return { game: parsed.game, html: buildLudraArtifact(parsed.game), diagnostics: check.diagnostics, attempts: attempt };
+    } catch (err) {
+      if (!(err instanceof LocalRepairError || err instanceof SyntaxError)) throw err;
+      diagnostic = err.message;
     }
-
   }
+  throw new LudraRepairError(`Ludra repair failed: ${diagnostic || 'no repair attempts allowed'}`);
 }

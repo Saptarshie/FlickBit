@@ -145,9 +145,15 @@ describe('Ludra repair limits', () => {
     expect(provider.calls).toHaveLength(1);
   });
 
+  it('rejects a valid whole-scene replacement as an automatic repair', async () => {
+    const provider = providerReturning(JSON.stringify(GOOD));
+    await expect(repairLudraGame(GOOD, ['Input failed'], provider, { maxRepairs: 1 })).rejects.toThrow(/local patch/i);
+    expect(provider.calls).toHaveLength(1);
+  });
+
   it('uses the next outer repair slot when a candidate is malformed', async () => {
-    const improved = { ...GOOD, manifest: { ...GOOD.manifest, title: 'Hop fixed' } };
-    const provider = providerReturning(JSON.stringify(GOOD), 'not json', JSON.stringify(improved));
+    const local = JSON.stringify({ edits: [{ before: '"title": "Hop"', after: '"title": "Hop fixed"' }] });
+    const provider = providerReturning(JSON.stringify(GOOD), 'not json', local);
     const result = await runGenerationPipeline({ prompt: 'Improve Hop', spec: { ...SPEC, runtime: 'ludra' }, skipDesign: true,
       skipReview: true, maxRepairs: 2, smoke: async (html) => ({ pass: html.includes('Hop fixed'), fps: 60,
         blankScreen: false, interactive: true, consoleErrors: [], uncaught: [] }),

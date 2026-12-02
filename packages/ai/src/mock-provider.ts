@@ -10,7 +10,7 @@ export class MockAiProvider implements AiProvider {
 
   async generateText(
     prompt: string,
-    options: { systemPrompt?: string; temperature?: number } = {}
+    options: Parameters<AiProvider['generateText']>[1] = {}
   ): Promise<string> {
     const sys = options.systemPrompt ?? '';
 

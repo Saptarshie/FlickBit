@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { runGenerationPipeline } from './pipeline';
 import { checkBrief } from './brief';
-import type { AiProvider, GameSpec, PlaytestSummary, SmokeSummary } from './types';
+import type { AiProvider, BuildCheckpoint, GameSpec, PlaytestSummary, SmokeSummary } from './types';
 
 const stalledCatalogue = vi.hoisted(() => vi.fn(async () => new Promise<never>(() => {})));
 vi.mock('node:fs/promises', async (load) => {
@@ -18,6 +18,7 @@ const spec: GameSpec = {
 const original = '<!doctype html><html><head><script type="application/json" id="pl-manifest">{"title":"Crossing","description":"Shift the lights","controls":"tap","orientation":"portrait","sdkVersion":1,"tags":["puzzle"],"scoring":"none"}</script></head><body><canvas></canvas><script>PlayLoop.ready();</script></body></html>';
 const badManifest = original.replace('"scoring":"none"', '"scoring":"none","assets":[{"id":"light","file":"light.png"}]');
 const runtimeRegression = original.replace('Shift the lights', 'Broken runtime');
+const localEdit = (before: string, after: string) => JSON.stringify({ edits: [{ before, after }] });
 const smokePass: SmokeSummary = { pass: true, fps: 60, blankScreen: false, interactive: true, consoleErrors: [], uncaught: [] };
 const playPass: PlaytestSummary = { pass: true, ready: true, changes: 2, taps: 2, scoreStart: 0, scoreEnd: 0, finalScore: null, scoreMoved: false, progress: true, gameOverSeen: false, restartWorked: null, errors: [], defects: [], durationMs: 20 };
 const review = JSON.stringify({ verdict: 'revise', summary: 'Improve readability', issues: [
@@ -37,8 +38,74 @@ function scripted(...replies: string[]) {
 const options = { prompt: 'Traffic lights with procedural graphics only', spec, skipDesign: true };
 
 describe('build reliability', () => {
+  it('resumes a failed coding call from its saved plan and design without replanning', async () => {
+    let saved: BuildCheckpoint | undefined;
+    const saveCheckpoint = async (value: BuildCheckpoint) => { saved = JSON.parse(JSON.stringify(value)); };
+    const design = JSON.stringify({ visualIdentity: 'Amber signals in rain' });
+    const failing = scripted(JSON.stringify({ ...spec, assetMode: 'procedural' }), design);
+    await expect(runGenerationPipeline({ prompt: options.prompt, saveCheckpoint }, failing)).rejects.toThrow('Unexpected model call');
+    expect(saved).toMatchObject({ spec: { templateId: 'memory' }, design: { visualIdentity: 'Amber signals in rain' } });
+    expect(saved?.code).toBeUndefined();
+    const resume = scripted(original);
+    const result = await runGenerationPipeline({ prompt: options.prompt, checkpoint: saved, skipReview: true }, resume);
+    expect(resume.generateText.mock.calls.map((call) => call[1]?.stage)).toEqual(['generating']);
+    expect(resume.generateText.mock.calls[0]?.[0]).toContain('Amber signals in rain');
+    expect(result.code).toBe(original);
+  });
+
+  it('reuses a saved draft and failed gate, then fixes only the defective bytes', async () => {
+    let saved: BuildCheckpoint | undefined;
+    const saveCheckpoint = async (value: BuildCheckpoint) => { saved = JSON.parse(JSON.stringify(value)); };
+    const bad = original.replace('Shift the lights', 'Broken runtime');
+    const smoke = vi.fn(async (html: string) => html === bad
+      ? { ...smokePass, pass: false, uncaught: ['Signal handler missing'] } : smokePass);
+    await expect(runGenerationPipeline({ ...options, smoke, saveCheckpoint, skipReview: true }, scripted(bad))).rejects.toThrow('Unexpected model call');
+    expect(saved).toMatchObject({ code: bad, required: { defects: expect.arrayContaining(['Signal handler missing']) } });
+    const local = scripted(JSON.stringify({ edits: [{ before: 'Broken runtime', after: 'Shift the lights' }] }));
+    const result = await runGenerationPipeline({ ...options, smoke, checkpoint: saved, skipReview: true }, local);
+    expect(local.generateText.mock.calls.map((call) => call[1]?.stage)).toEqual(['repairing']);
+    expect(smoke.mock.calls.map(([html]) => html)).toEqual([bad, original]);
+    expect(result.code).toBe(original);
+  });
+
+  it('refuses a full rewrite for a local mandatory repair', async () => {
+    const provider = scripted(runtimeRegression, original);
+    const smoke = vi.fn(async (html: string) => ({ ...smokePass, pass: html === original }));
+    await expect(runGenerationPipeline({ ...options, smoke, maxRepairs: 1 }, provider)).rejects.toThrow(/local patch/i);
+    expect(smoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('verifies a saved patch after an interrupted worker check without another repair call', async () => {
+    let saved: BuildCheckpoint | undefined;
+    const saveCheckpoint = async (value: BuildCheckpoint) => { saved = JSON.parse(JSON.stringify(value)); };
+    const failed = await runGenerationPipeline({ ...options, skipReview: true, saveCheckpoint, smoke: async (html) => {
+      if (html === original) throw new Error('Worker went away');
+      return { ...smokePass, pass: false, uncaught: ['Missing signal handler'] };
+    } }, scripted(runtimeRegression, localEdit('Broken runtime', 'Shift the lights'))).catch((err: Error) => err);
+    expect(failed).toHaveProperty('message', 'Worker went away');
+    expect(saved).toMatchObject({ code: runtimeRegression, candidate: { phase: 'required', code: original } });
+    const smoke = vi.fn(async () => smokePass);
+    const provider = scripted();
+    expect((await runGenerationPipeline({ ...options, skipReview: true, checkpoint: saved, smoke }, provider)).code).toBe(original);
+    expect(smoke).toHaveBeenCalledExactlyOnceWith(original, expect.any(AbortSignal));
+    expect(provider.generateText).not.toHaveBeenCalled();
+  });
+
+  it('rechecks a delivered-ready draft if its gate policy changed, without paying the coder again', async () => {
+    let saved: BuildCheckpoint | undefined;
+    await runGenerationPipeline({ ...options, skipReview: true, verificationRevision: 'old',
+      saveCheckpoint: async (value) => { saved = JSON.parse(JSON.stringify(value)); }, smoke: async () => smokePass }, scripted(original));
+    expect(saved?.metadata?.title).toBe('Crossing');
+    const smoke = vi.fn(async () => ({ ...smokePass, pass: false, uncaught: ['New mandatory check'] }));
+    const provider = scripted();
+    await expect(runGenerationPipeline({ ...options, checkpoint: saved, maxRepairs: 0, verificationRevision: 'new', smoke }, provider))
+      .rejects.toThrow('New mandatory check');
+    expect(smoke).toHaveBeenCalledTimes(1);
+    expect(provider.generateText).not.toHaveBeenCalled();
+  });
+
   it('keeps the verified version when a discretionary QA repair corrupts the manifest', async () => {
-    const provider = scripted(original, review, badManifest);
+    const provider = scripted(original, review, localEdit('"scoring":"none"', '"scoring":"none","assets":[{"id":"light","file":"light.png"}]'));
     const smoke = vi.fn(async () => smokePass);
     const playtest = vi.fn(async () => playPass);
     const result = await runGenerationPipeline({ ...options, smoke, playtest }, provider);
@@ -50,7 +117,7 @@ describe('build reliability', () => {
   });
 
   it('rechecks playability after an optional repair and rejects stale success', async () => {
-    const provider = scripted(original, review, runtimeRegression);
+    const provider = scripted(original, review, localEdit('Shift the lights', 'Broken runtime'));
     const playtest = vi.fn(async (html: string) => html.includes('Broken runtime')
       ? { ...playPass, pass: false, defects: ['Tap does not work'] } : playPass);
     const result = await runGenerationPipeline({ ...options, playtest }, provider);
@@ -108,7 +175,7 @@ describe('build reliability', () => {
     const mismatch = JSON.stringify({ verdict: 'revise', summary: 'Wrong game', issues: [
       { severity: 'critical', issue: 'No traffic lights', fix: 'Implement the requested signal controls' },
     ] });
-    const provider = scripted(original, mismatch, original.replace('Shift the lights', 'A different game'), 'invalid review');
+    const provider = scripted(original, mismatch, localEdit('Shift the lights', 'A different game'), 'invalid review');
     await expect(runGenerationPipeline({ ...options, smoke: async () => smokePass }, provider)).rejects.toThrow('No traffic lights');
     expect(provider.generateText).toHaveBeenCalledTimes(4);
   });
@@ -116,7 +183,7 @@ describe('build reliability', () => {
   it('cannot clear a critical finding with a malformed issue list', async () => {
     const critical = JSON.stringify({ verdict: 'revise', issues: [{ severity: 'critical', issue: 'Wrong light', fix: 'Fix it' }] });
     const invalid = JSON.stringify({ verdict: 'ship', issues: [{ severity: 'critical', issue: null }] });
-    const provider = scripted(original, critical, runtimeRegression, invalid);
+    const provider = scripted(original, critical, localEdit('Shift the lights', 'Broken runtime'), invalid);
     await expect(runGenerationPipeline(options, provider)).rejects.toThrow('Wrong light');
   });
 
@@ -146,7 +213,7 @@ describe('build reliability', () => {
       { severity: 'critical', issue: 'Signal control is missing', fix: 'Wire the tap to the signal' },
     ] });
     const corrected = original.replace('Shift the lights', 'Switch the signals with a tap');
-    const provider = scripted(original, mismatch, corrected, review);
+    const provider = scripted(original, mismatch, localEdit('Shift the lights', 'Switch the signals with a tap'), review);
     const result = await runGenerationPipeline({ ...options, smoke: async () => smokePass }, provider);
     expect(result.code).toBe(corrected);
     expect(result.review?.issues.every((issue) => issue.severity !== 'critical')).toBe(true);

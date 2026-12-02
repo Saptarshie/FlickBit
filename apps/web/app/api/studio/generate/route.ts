@@ -11,15 +11,18 @@ import { resolveViewer, SESSION_STALE } from '@/lib/session';
 import { humanizeDbError } from '@/lib/db-errors';
 import { extractManifest } from '@playloop/gamekit';
 import { PublishTargetGone, publishArtifact } from '@/lib/publish';
-import { savePendingBuild } from '@/lib/pending-builds';
+
 import { getDb } from '@/lib/db';
-import { appendStudioTurn, ownedThread, recentCreatorTurns, resolveThread, type StudioDb } from '@/lib/studio-threads';
+import { ownedThread, recentCreatorTurns, resolveThread, type StudioDb } from '@/lib/studio-threads';
+import { decodeCheckpoint, isActiveStudioJob, latestStudioJob } from '@/lib/studio-checkpoints';
 import { artifactsDir } from '@/lib/artifacts';
 import { MAX_PROMPT_LENGTH, takeGenerationSlot } from '@/lib/generation-quota';
 import * as schema from '@playloop/db';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import {
   MockAiProvider,
+  checkpointStage,
+  type BuildCheckpoint,
   type AiProvider,
   Trace,
   tracedProvider,
@@ -48,6 +51,8 @@ const bodySchema = z.object({
   prompt: z.string(),
   earlierBrief: z.string().trim().max(MAX_PROMPT_LENGTH).optional(),
   threadId: z.uuid().nullish(),
+  resumeJobId: z.uuid().optional(),
+  restartFromBrief: z.boolean().optional(),
   gameId: z.uuid().nullish(),
   templateId: z.string().max(64).nullish(),
   imageKey: z.string().max(128).nullish(),
@@ -126,7 +131,7 @@ export async function POST(req: NextRequest) {
     const issue = parsed.error.issues[0];
     return bad('validation_error', issue ? `${issue.path.join('.')}: ${issue.message}` : 'Invalid request', 400);
   }
-  const body: Body = parsed.data;
+  let body: Body = parsed.data;
 
   const latestPrompt = body.prompt.trim();
   if (!latestPrompt) return bad('validation_error', 'Prompt is required', 400);
@@ -159,12 +164,32 @@ export async function POST(req: NextRequest) {
   const existingThread = body.threadId ? await resolveThread(db, { userId: creatorId, threadId: body.threadId, prompt: latestPrompt }) : null;
   if (body.threadId && !existingThread) return bad('not_found', 'Chat not found', 404);
   if (body.threadId && body.gameId && existingThread?.gameId !== body.gameId) return bad('conflict', 'This chat is not linked to that game. Reopen the chat and try again.', 409);
+  const previous = existingThread ? await latestStudioJob(db, creatorId, existingThread.id) : undefined;
+  let checkpoint: BuildCheckpoint | undefined;
+  if (body.resumeJobId) {
+    if (!previous || previous.id !== body.resumeJobId || previous.status === 'succeeded' || !previous.studioRequest) {
+      return bad('stale_attempt', 'That build is no longer the latest unfinished attempt. Reopen the chat.', 409);
+    }
+    if (isActiveStudioJob(previous)) return bad('build_running', 'That attempt is still running or stopping. Reopen the chat in a moment.', 409);
+    if ((previous.error as { pendingSha?: string } | null)?.pendingSha) return bad('delivery_pending', 'The game is built. Retry publishing instead.', 409);
+    checkpoint = decodeCheckpoint(previous.studioCheckpoint);
+    if (!checkpoint && (!body.restartFromBrief || previous.studioCheckpoint !== null)) {
+      return bad('no_checkpoint', 'This attempt has no compatible checkpoint. It cannot be resumed.', 409);
+    }
+    if (checkpoint && body.restartFromBrief) return bad('checkpoint_available', 'A checkpoint exists. Resume it instead of rebuilding.', 409);
+    const saved = bodySchema.safeParse(previous.studioRequest);
+    if (!saved.success) return bad('unreadable_brief', 'The original settings could not be restored.', 409);
+    body = { ...saved.data, threadId: existingThread!.id, resumeJobId: previous.id, restartFromBrief: body.restartFromBrief };
+  } else if (body.restartFromBrief || (previous && previous.status !== 'succeeded')) {
+    return bad('resume_required', 'This chat already has an unfinished attempt. Use its recovery action or start a separate brief.', 409);
+  }
   let gameId = body.threadId ? existingThread!.gameId : body.gameId ?? null;
   let baseCode: string | undefined;
   let versionNo = 1;
   let forkedFromId: string | null = body.forkedFromId ?? null;
 
   let priorSpec: unknown = null;
+  let baseVersionId: string | null = null;
 
   if (gameId) {
     const rows = await db
@@ -173,6 +198,7 @@ export async function POST(req: NextRequest) {
         creatorId: schema.games.creatorId,
         deletedAt: schema.games.deletedAt,
         sha: schema.gameVersions.artifactSha256,
+        versionId: schema.gameVersions.id,
         versionNo: schema.gameVersions.versionNo,
         manifest: schema.gameVersions.manifest,
       })
@@ -184,6 +210,7 @@ export async function POST(req: NextRequest) {
     if (!row || row.deletedAt) return bad('not_found', 'Game not found', 404);
     if (row.creatorId !== creatorId) return bad('forbidden', 'You can only edit your own games', 403);
     if (row.sha) {
+      baseVersionId = row.versionId;
       try {
         baseCode = await readFile(path.join(artifactsDir(), `${row.sha}.html`), 'utf8');
         versionNo = (row.versionNo ?? 0) + 1;
@@ -196,7 +223,7 @@ export async function POST(req: NextRequest) {
     // Remix: the source game's artifact is the base the model rewrites. Without
     // this the coder only saw a title and invented an unrelated game.
     const [source] = await db
-      .select({ sha: schema.gameVersions.artifactSha256, deletedAt: schema.games.deletedAt, status: schema.games.status,
+      .select({ sha: schema.gameVersions.artifactSha256, versionId: schema.gameVersions.id, deletedAt: schema.games.deletedAt, status: schema.games.status,
         moderation: schema.games.moderation, creatorId: schema.games.creatorId })
       .from(schema.games)
       .leftJoin(schema.gameVersions, eq(schema.gameVersions.id, schema.games.publishedVersionId))
@@ -207,6 +234,7 @@ export async function POST(req: NextRequest) {
       return bad('not_found', 'The game you are remixing does not exist', 404);
     }
     if (!source.sha) return bad('missing_source', 'That game has no published build to remix', 409);
+    baseVersionId = source.versionId;
     try {
       baseCode = await readFile(path.join(artifactsDir(), `${source.sha}.html`), 'utf8');
     } catch {
@@ -214,6 +242,9 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  if (checkpoint && (previous?.gameId !== gameId || previous?.baseVersionId !== baseVersionId)) {
+    return bad('base_changed', 'The source version changed after this attempt. Nothing was overwritten.', 409);
+  }
   const thread = existingThread ?? await resolveThread(db, { userId: creatorId, gameId, prompt: latestPrompt });
   if (!thread) return bad('not_found', 'Chat not found', 404);
   const threadId = thread.id;
@@ -221,9 +252,10 @@ export async function POST(req: NextRequest) {
   const alreadyRecorded = history.at(-1) === latestPrompt;
   if (alreadyRecorded) history.pop();
   const earlierBrief = !gameId ? body.earlierBrief ?? history.find((turn) => turn !== latestPrompt)?.slice(0, MAX_PROMPT_LENGTH) : undefined;
-  const prompt = earlierBrief && earlierBrief !== latestPrompt
+  const effectivePrompt = earlierBrief && earlierBrief !== latestPrompt
     ? `Earlier creator brief (retain its requirements unless the new message changes them):\n${earlierBrief}\n\nLatest creator message:\n${latestPrompt}`
     : latestPrompt;
+  const prompt = body.resumeJobId && previous ? previous.prompt : effectivePrompt;
   const traceId = randomUUID();
   const turnJobId = traceId;
   const ownRunningJob = and(eq(schema.generationJobs.id, turnJobId), eq(schema.generationJobs.threadId, threadId),
@@ -233,23 +265,36 @@ export async function POST(req: NextRequest) {
     const persisted = await db.transaction(async (tx: StudioDb) => {
       // Use the same game → thread lock order as delivery and game removal.
       if (gameId) {
-        const [current] = await tx.select({ id: schema.games.id }).from(schema.games)
+        const [current] = await tx.select({ id: schema.games.id, versionId: schema.games.publishedVersionId }).from(schema.games)
           .where(and(eq(schema.games.id, gameId), eq(schema.games.creatorId, creatorId), isNull(schema.games.deletedAt)))
           .for('update').limit(1);
-        if (!current) return false;
+        if (!current || current.versionId !== baseVersionId) return false;
       }
       const [claimed] = await tx.update(schema.studioThreads).set({ updatedAt: new Date() })
         .where(and(ownedThread(creatorId, threadId), gameId ? eq(schema.studioThreads.gameId, gameId) : isNull(schema.studioThreads.gameId)))
         .returning({ id: schema.studioThreads.id });
       if (!claimed) return false;
-      if (!alreadyRecorded) await tx.insert(schema.chatMessages).values({ threadId, gameId, userId: creatorId, role: 'user', content: latestPrompt });
+      const latest = await latestStudioJob(tx, creatorId, threadId, true);
+      if (body.resumeJobId) {
+        if (!latest || latest.id !== previous?.id || latest.status === 'succeeded' || isActiveStudioJob(latest) ||
+            (latest.error as { pendingSha?: string } | null)?.pendingSha) return false;
+        const currentCheckpoint = decodeCheckpoint(latest.studioCheckpoint);
+        if (body.restartFromBrief ? latest.studioCheckpoint !== null : !currentCheckpoint) return false;
+        checkpoint = currentCheckpoint;
+        await tx.update(schema.generationJobs).set({ stage: 'superseded', studioCheckpoint: null,
+          ...(latest.status === 'running' ? { status: 'canceled' as const, finishedAt: new Date() } : {}) })
+          .where(eq(schema.generationJobs.id, latest.id));
+      } else if (latest && latest.status !== 'succeeded') return false;
+      if (!alreadyRecorded && !body.resumeJobId) await tx.insert(schema.chatMessages).values({ threadId, gameId, userId: creatorId, role: 'user', content: latestPrompt });
       await tx.insert(schema.generationJobs).values({ id: turnJobId, threadId, traceId, userId: creatorId, gameId,
         kind: gameId ? 'edit' : forkedFromId ? 'remix_edit' : 'create', prompt, status: 'running', stage: 'starting',
-        studioRequest: { prompt: latestPrompt, earlierBrief, model: body.model, thinking: body.thinking,
+        baseVersionId, studioCheckpoint: checkpoint ?? null, createdAt: sql`clock_timestamp()`,
+        studioRequest: body.resumeJobId ? previous?.studioRequest : { prompt: latestPrompt, earlierBrief,
+          model: resolveStudioModel(body.model ?? null)?.id ?? null, thinking: resolveThinking(body.thinking ?? null),
           templateId: body.templateId, imageKey: body.imageKey, forkedFromId } });
       return true;
     });
-    if (!persisted) return bad('not_found', 'Chat not found', 404);
+    if (!persisted) return bad('stale_attempt', 'The chat, source version, or current attempt changed. Reopen the chat.', 409);
   } catch (err) {
     console.warn('[studio] could not record the turn:', humanizeDbError(err).code);
     return bad('studio_unavailable', 'Could not save your build request. Please retry.', 503);
@@ -310,7 +355,8 @@ export async function POST(req: NextRequest) {
     },
   });
 
-  trace.add('request', { threadId, jobId: turnJobId, enableSmoke: process.env.PLAYLOOP_SMOKE !== '0' && !process.env.VITEST,
+  trace.add('request', { threadId, jobId: turnJobId, resumedFrom: body.resumeJobId, restartFromBrief: body.restartFromBrief,
+    enableSmoke: process.env.PLAYLOOP_SMOKE !== '0' && !process.env.VITEST,
     enablePlaytest: process.env.PLAYLOOP_PLAYTEST !== '0' && !process.env.VITEST });
   const cancel = new AbortController();
   if (req.signal.aborted) cancel.abort();
@@ -330,8 +376,8 @@ export async function POST(req: NextRequest) {
         model: chosenModel?.id ?? process.env.LLM_MODEL,
         effort,
       });
-      await sendEvent('session', { threadId, traceId });
-      await sendEvent('progress', {
+      await sendEvent('session', { threadId, traceId, jobId: turnJobId });
+      if (!checkpoint) await sendEvent('progress', {
         stage: 'spec',
         message: live
           ? `Planning with ${chosenModel?.label ?? process.env.LLM_MODEL}`
@@ -366,6 +412,14 @@ export async function POST(req: NextRequest) {
             imageDataUrl,
             trace,
             spec: (priorSpec as never) ?? undefined,
+            checkpoint,
+            verificationRevision: process.env.STUDIO_GATE_REVISION,
+            saveCheckpoint: async (value) => {
+              const [saved] = await db.update(schema.generationJobs).set({ studioCheckpoint: value, stage: checkpointStage(value) })
+                .where(ownRunningJob).returning({ id: schema.generationJobs.id });
+              if (!saved) throw new Error('This build is no longer active. Reopen its chat.');
+              checkpoint = value;
+            },
             signal: cancel.signal,
             smoke: process.env.PLAYLOOP_SMOKE === '0' || process.env.VITEST ? undefined
               : (html, signal) => runWorkerGate<SmokeSummary>('smoke', { html }, signal),
@@ -424,24 +478,17 @@ export async function POST(req: NextRequest) {
         console.error('[studio] publish failed:', human.detail);
         // The build is finished and on disk. Keep everything needed to publish
         // it later instead of asking for another ten minutes of generation.
-        const pending = { ...result, createdAt: Date.now() };
-        await savePendingBuild(pending, { gameId, forkedFromId, creatorId, threadId, jobId: turnJobId }).catch((err) =>
-          console.warn('[studio] could not save the pending build:', err instanceof Error ? err.message : err),
-        );
-        if (turnJobId) {
-          await db
-            .update(schema.generationJobs)
-            .set({ status: 'failed', stage: lastStage, error: { message: human.message, pendingSha: result.sha256 }, finishedAt: new Date() })
-            .where(ownRunningJob)
-            .catch(() => undefined);
-        }
+        await db.update(schema.generationJobs)
+          .set({ status: 'failed', stage: lastStage, error: { message: human.message }, finishedAt: new Date() })
+          .where(ownRunningJob).catch(() => undefined);
         await sendEvent('error', {
-          code: 'publish_failed',
+          code: 'delivery_checkpoint',
           message: human.message,
           retryable: true,
-          sha: result.sha256,
           traceId,
           threadId,
+          jobId: turnJobId,
+          resumeStage: 'delivery',
         }).catch(() => trace.add('client_disconnected_after_delivery_error'));
         return;
       }
@@ -481,20 +528,23 @@ export async function POST(req: NextRequest) {
         : raw;
       if (message !== raw) console.error('[studio] generation failed:', raw.slice(0, 2000));
       try {
-        if (turnJobId) {
-          await db
-            .update(schema.generationJobs)
+        await db.transaction(async (tx: StudioDb) => {
+          const [activeThread] = await tx.select({ id: schema.studioThreads.id }).from(schema.studioThreads)
+            .where(ownedThread(creatorId, threadId)).for('update').limit(1);
+          if (!activeThread) return;
+          const [changed] = await tx.update(schema.generationJobs)
             .set({ status: outcome, stage: lastStage, error: { message }, finishedAt: new Date() })
-            .where(ownRunningJob);
-        }
-        await appendStudioTurn(db, creatorId, threadId, {
-          role: 'assistant', content: outcome === 'canceled' ? 'Build stopped. You can retry the saved brief.' : `Build failed: ${message}`,
+            .where(ownRunningJob).returning({ id: schema.generationJobs.id });
+          if (!changed) return;
+          await tx.insert(schema.chatMessages).values({ threadId, userId: creatorId,
+            role: 'assistant', content: outcome === 'canceled' ? 'Build stopped. Reopen the chat to see what was saved.' : `Build failed: ${message}` });
         });
       } catch {
         /* the stream error below is what the user sees */
       }
       try {
-        await sendEvent('error', { code: 'generation_failed', message, threadId, traceId });
+        await sendEvent('error', { code: 'generation_failed', message, threadId, traceId, jobId: turnJobId,
+          resumeStage: checkpoint ? checkpointStage(checkpoint) : null });
       } catch {
         /* the client is gone; nothing left to tell */
       }

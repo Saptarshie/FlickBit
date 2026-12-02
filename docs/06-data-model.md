@@ -49,14 +49,21 @@ reports(id, reporter_id, target_type enum[game,comment,user], target_id, reason,
 
 ## AI creation
 ```
-generation_jobs(id, user_id, game_id null, kind enum[create,edit,remix_edit,polish], prompt text, base_version_id null,
+studio_threads(id, user_id, game_id null, title, created_at, updated_at)
+generation_jobs(id, user_id, game_id null, thread_id null, trace_id null, studio_request jsonb null,
+      studio_checkpoint jsonb null, kind enum[create,edit,remix_edit,polish], prompt text, base_version_id null,
       status enum[queued,running,succeeded,failed,canceled], stage text, attempts int, error jsonb,
       result_version_id null, cost_usd numeric, tokens_in, tokens_out, prompt_versions jsonb, created_at, finished_at)
-gen_events(job_id, seq int, type, payload jsonb, created_at, PK(job_id, seq))     -- for SSE resume
-chat_messages(id, game_id, user_id, role enum[user,assistant,system], content text, version_id null, created_at)
+gen_events(job_id, seq int, type, payload jsonb, created_at, PK(job_id, seq))     -- reserved; no live SSE replay
+chat_messages(id, game_id null, thread_id null, user_id, role enum[user,assistant,system], content text, details jsonb null, version_id null, created_at)
 model_runs(id, job_id, stage, model, tokens_in, tokens_out, cost_usd, latency_ms, ok bool, created_at)
 credit_ledger(id, user_id, delta int, reason enum[daily_grant,generate,edit,refund,purchase,admin], job_id null, created_at)  -- balance = SUM; cache in Redis
 ```
+
+Migration `0005_studio_checkpoints` adds the private execution snapshot. It is
+written at completed milestones, moved to the next attempt atomically, and
+cleared after delivery or chat deletion. The browser receives the next stage,
+not unpublished source. Existing rows get no synthesized checkpoint.
 
 ## Events (append-only; partition by month)
 ```

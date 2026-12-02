@@ -98,18 +98,14 @@ describe('packages/ai pipeline', () => {
   });
 
   it('triggers repair loop when initial code fails validation and repairs it', async () => {
-    let callCount = 0;
-    const buggyProvider = new MockAiProvider({
-      customCodeGenerator: () => {
-        callCount++;
-        if (callCount === 1) {
-          // Introduce violation: external script tag
-          return '<!DOCTYPE html><html><head><script src="https://evil.com/hax.js"></script></head><body><script>window.playloop?.ready();</script></body></html>';
-        }
-        // Repaired code on subsequent calls
-        return '<!DOCTYPE html><html><head><script type="application/json" id="pl-manifest">{"title":"Repaired","description":"Fixed game","controls":"tap","orientation":"portrait","sdkVersion":1,"tags":["game"],"scoring":"higher"}</script></head><body><script>window.playloop?.ready();</script></body></html>';
+    const bad = '<script src="https://example.invalid/not-allowed.js"></script>';
+    const buggyProvider = {
+      generateText: async (prompt: string, options?: Parameters<MockAiProvider['generateText']>[1]) => {
+        if (options?.stage === 'generating') return `<!DOCTYPE html><html><head>${bad}<script type="application/json" id="pl-manifest">{"title":"Repaired","description":"Fixed game","controls":"tap","orientation":"portrait","sdkVersion":1,"tags":["game"],"scoring":"none"}</script></head><body><canvas></canvas><script>PlayLoop.ready();</script></body></html>`;
+        if (options?.stage === 'repairing') return JSON.stringify({ edits: [{ before: bad, after: '' }] });
+        return mockProvider.generateText(prompt, options);
       },
-    });
+    };
 
     const result = await runGenerationPipeline(
       {
@@ -123,6 +119,6 @@ describe('packages/ai pipeline', () => {
 
     expect(result.repairsCount).toBeGreaterThanOrEqual(1);
     expect(result.validateReport.errors).toHaveLength(0);
-    expect(result.code).not.toContain('evil.com');
+    expect(result.code).not.toContain('not-allowed.js');
   });
 });

@@ -6,6 +6,7 @@ import { migrate } from 'drizzle-orm/pglite/migrator';
 import { readMigrationFiles } from 'drizzle-orm/migrator';
 import { eq, sql } from 'drizzle-orm';
 import { fileURLToPath } from 'node:url';
+import { readFile } from 'node:fs/promises';
 import * as schema from './schema';
 
 const migrationsFolder = fileURLToPath(new URL('../migrations', import.meta.url));
@@ -22,20 +23,25 @@ describe('schema migration', () => {
     const legacy = new PGlite({ extensions: { vector } });
     try {
       const migrations = readMigrationFiles({ migrationsFolder });
-      const studio = migrations.at(-1)!;
-      for (const migration of migrations.slice(0, -1)) await legacy.exec(migration.sql.join('\n'));
+      const journal = JSON.parse(await readFile(new URL('../migrations/meta/_journal.json', import.meta.url), 'utf8')) as {
+        entries: { tag: string; when: number }[];
+      };
+      const studioStart = journal.entries.find((entry) => entry.tag === '0004_studio_threads');
+      const boundary = migrations.findIndex((migration) => migration.folderMillis === studioStart?.when);
+      expect(boundary).toBeGreaterThan(0);
+      for (const migration of migrations.slice(0, boundary)) await legacy.exec(migration.sql.join('\n'));
       const { rows: [creator] } = await legacy.query<{ id: string }>("insert into users (handle, email) values ('legacy', 'legacy@example.test') returning id");
       const { rows: [game] } = await legacy.query<{ id: string }>("insert into games (creator_id, title, status) values ($1, 'Old post', 'published') returning id", [creator!.id]);
       await legacy.query("insert into chat_messages (game_id, user_id, role, content) values ($1, $2, 'user', 'Before migration')", [game!.id, creator!.id]);
       const { rows: [job] } = await legacy.query<{ id: string }>("insert into generation_jobs (user_id, kind, prompt, status) values ($1, 'create', 'My failed brief', 'failed') returning id", [creator!.id]);
-      await legacy.exec(studio.sql.join('\n'));
+      for (const migration of migrations.slice(boundary)) await legacy.exec(migration.sql.join('\n'));
       const upgraded = drizzle(legacy, { schema });
       expect(await upgraded.select().from(schema.chatMessages).where(eq(schema.chatMessages.threadId, game!.id)))
         .toMatchObject([{ content: 'Before migration' }]);
       expect(await upgraded.select().from(schema.chatMessages).where(eq(schema.chatMessages.threadId, job!.id)))
         .toMatchObject([{ content: 'My failed brief' }]);
       expect(await upgraded.select().from(schema.generationJobs).where(eq(schema.generationJobs.id, job!.id)))
-        .toMatchObject([{ threadId: job!.id, traceId: null, studioRequest: { prompt: 'My failed brief' } }]);
+        .toMatchObject([{ threadId: job!.id, traceId: null, studioRequest: { prompt: 'My failed brief' }, studioCheckpoint: null }]);
     } finally { await legacy.close(); }
   }, 60_000);
 

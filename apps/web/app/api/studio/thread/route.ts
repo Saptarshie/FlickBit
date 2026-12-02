@@ -5,6 +5,7 @@ import { getDb } from '@/lib/db';
 import { enforceRateLimit, jsonError, jsonOk, parseValue, requireUser, wrap } from '@/lib/api-helpers';
 import { playOriginFor } from '@/lib/play-origin';
 import { ownedThread } from '@/lib/studio-threads';
+import { latestStudioJob, studioRecovery } from '@/lib/studio-checkpoints';
 
 export const dynamic = 'force-dynamic';
 
@@ -56,16 +57,13 @@ export const GET = wrap(async (req) => {
     .limit(20) : [];
 
   const playOrigin = playOriginFor(req.headers.get('host'));
-  const [lastBuild] = await db.select({ status: schema.generationJobs.status, traceId: schema.generationJobs.traceId,
-    request: schema.generationJobs.studioRequest, error: schema.generationJobs.error, createdAt: schema.generationJobs.createdAt })
-    .from(schema.generationJobs).where(eq(schema.generationJobs.threadId, thread.id))
-    .orderBy(desc(schema.generationJobs.createdAt), desc(schema.generationJobs.id)).limit(1);
+  const lastBuild = await latestStudioJob(db, userId, thread.id);
 
   return jsonOk({
     threadId: thread.id,
     title: thread.title,
     game: game ?? null,
-    lastBuild: lastBuild ?? null,
+    lastBuild: lastBuild ? studioRecovery(lastBuild) : null,
     messages: messages.slice(0, 100).reverse(),
     nextPage: messages.length > 100 ? page + 1 : null,
     versions: versions.map((v) => ({ ...v, artifactUrl: `${playOrigin}/v/${v.sha}.html` })),
@@ -81,7 +79,7 @@ export const DELETE = wrap(async (req) => {
     const [thread] = await tx.select({ id: schema.studioThreads.id }).from(schema.studioThreads)
       .where(ownedThread(userId, id)).for('update').limit(1);
     if (!thread) return null;
-    await tx.update(schema.generationJobs).set({ prompt: '', studioRequest: null, error: null })
+    await tx.update(schema.generationJobs).set({ prompt: '', studioRequest: null, studioCheckpoint: null, error: null })
       .where(and(eq(schema.generationJobs.userId, userId), eq(schema.generationJobs.threadId, id)));
     await tx.delete(schema.studioThreads).where(ownedThread(userId, id));
     return thread;

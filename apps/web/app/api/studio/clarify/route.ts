@@ -11,10 +11,11 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { MAX_PROMPT_LENGTH } from '@/lib/generation-quota';
-import { checkBrief, providerForModel } from '@playloop/ai';
+import { checkBrief, isResumeIntent, providerForModel } from '@playloop/ai';
 import { enforceRateLimit, requireUser, wrap } from '@/lib/api-helpers';
 import { getDb } from '@/lib/db';
 import { appendStudioTurn, recentCreatorTurns, resolveThread } from '@/lib/studio-threads';
+import { latestStudioJob, studioRecovery } from '@/lib/studio-checkpoints';
 import { defaultModelId, resolveStudioModel, resolveThinking } from '@/lib/studio-models';
 
 export const runtime = 'nodejs';
@@ -47,26 +48,31 @@ const handleClarification = wrap(async (req) => {
   const db = getDb();
   const thread = await resolveThread(db, { userId, threadId: body.threadId, prompt: body.prompt });
   if (!thread) return NextResponse.json({ error: { code: 'not_found', message: 'Chat not found.' } }, { status: 404 });
-  const history = body.earlierBrief ? [body.earlierBrief] : await recentCreatorTurns(db, thread.id);
-  if (!await appendStudioTurn(db, userId, thread.id, { role: 'user', content: body.prompt })) {
-    return NextResponse.json({ error: { code: 'not_found', message: 'Chat not found.' } }, { status: 404 });
-  }
   const requested = typeof body.model === 'string' ? body.model : defaultModelId();
   const model = resolveStudioModel(requested) ?? resolveStudioModel(defaultModelId());
   const provider = model ? providerForModel(model.id) : null;
-  if (!provider) {
-    // No model configured: the studio still has to work, so it proceeds.
-    return NextResponse.json({ ready: true, questions: [], threadId: thread.id });
-  }
 
   const effort = resolveThinking(typeof body.thinking === 'string' ? body.thinking : null);
   // The front desk is one short completion: the cheapest level is the right default here
   // unless the creator picked something else.
   const signal = AbortSignal.any([req.signal, AbortSignal.timeout(20_000)]);
-  const tuned = {
+  const tuned = provider ? {
     generateText: (text: string, options: Parameters<typeof provider.generateText>[1] = {}) =>
       provider.generateText(text, { ...options, signal, ...(effort === 'default' ? {} : { effort }) }),
-  };
+  } : null;
+  const lastJob = body.threadId ? await latestStudioJob(db, userId, thread.id) : undefined;
+  if (lastJob && lastJob.status !== 'succeeded') {
+    const recovery = studioRecovery(lastJob);
+    const resume = !recovery.error?.pendingSha && recovery.resumeStage && tuned && await isResumeIntent(body.prompt, tuned);
+    req.signal.throwIfAborted();
+    // A failed classifier must not fall through to a fresh generation.
+    return NextResponse.json({ ready: false, questions: [], threadId: thread.id, recovery, resumeJobId: resume ? recovery.id : undefined });
+  }
+  const history = body.earlierBrief ? [body.earlierBrief] : await recentCreatorTurns(db, thread.id);
+  if (!await appendStudioTurn(db, userId, thread.id, { role: 'user', content: body.prompt })) {
+    return NextResponse.json({ error: { code: 'not_found', message: 'Chat not found.' } }, { status: 404 });
+  }
+  if (!tuned) return NextResponse.json({ ready: true, questions: [], threadId: thread.id });
   const check = await checkBrief(body.prompt, tuned, history);
   if (check.questions.length) {
     await appendStudioTurn(db, userId, thread.id, {

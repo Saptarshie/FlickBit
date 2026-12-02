@@ -3,7 +3,7 @@
 Living document. Update it when a decision changes, a gate is added, or a number
 moves. Everything here is measured on this machine unless marked *estimate*.
 
-Last updated: 2026-11-14 · engines: micro · Phaser 4.2.1 · Babylon 9.36 · 18 catalogue assets · 19 published games (3 babylon, 1 phaser4, 15 micro).
+Studio recovery updated: 2026-12-03. Engine, catalogue and feed figures below are historical unless a newer measurement is cited.
 
 ---
 
@@ -79,9 +79,13 @@ prompt → plan (runtime chosen here) → art direction → code → static gate
        → smoke gate → playtest gate → visual review → QA critic → metadata
 ```
 
-Each gate can send the build back for repair; repairs are counted and cap the
-loop (3 static, 2 runtime, 1 playtest, 1 visual, 1 QA-critical). Every stage
-streams SSE progress and records `timingsMs`.
+Studio saves the plan, design, candidate, checks and delivery data at completed
+milestones. Resume reuses those outputs and the same request; it does not resume
+tokens inside an interrupted model call. A single attempt has at most three
+automatic repairs across its gates. Repairs use exact local replacements in HTML
+or Ludra scene JSON; verified work is not replaced by a failed patch. See
+[Studio build reliability](development_docs/studio-reliability.md) for the GRIDLOCK
+incident, recovery behavior and what has actually been verified.
 
 | gate | proves | cannot see |
 |---|---|---|
@@ -150,8 +154,9 @@ rail/✕/Esc release it.
 | D55 | Token counts come from the **gateway**, not from character estimates | counting words and multiplying | `stream_options.include_usage` gives exact prompt/completion tokens per call; an estimate is off by a third, which is the difference between a budget and a guess |
 | D56 | Keep the last candidate that passed mandatory gates | replacing it with an unchecked QA rewrite | An optional repair is accepted only when static validation, smoke and gameplay checks pass for its own bytes. A known critical brief mismatch still blocks the build. Parsed HTML can be improved with exact, non-overlapping edits rather than a full rewrite. |
 | D57 | Generation has a 360-second end-to-end budget, outside delivery | relying on an idle timeout that resets as tokens stream | Provider stages and worker calls have their own deadlines; optional checks and a single quality repair run only with time left. Mandatory repairs share a capped budget. Small, clearly scoped games skip the separate design call; missing plans fail explicitly rather than building a generic template. |
-| D58 | A failed Studio build retains its brief for the next turn | interpreting “continue” as an isolated prompt | Retry resends the failed request; follow-ups pass the prior brief separately from the new message. The original brief goes to the coder and reviewer; procedural-only plans do not receive a catalogue shortlist. |
+| D58 | A failed Studio build retains its brief | interpreting “continue” as an isolated prompt | The original brief goes to the coder and reviewer. This originally saved inputs only; D60 adds execution checkpoints. |
 | D59 | Studio chats are private records separate from posts | storing all chat state on the game row | A chat survives clarification, first-build failure, reload, and removal of its post. Deleting a conversation does not delete a game. The job ID matches the trace reference; history and operator logs have different deletion lifetimes. See `development_docs/studio-reliability.md`. |
+| D60 | Recover the latest unfinished attempt, not a new plan | feeding retry/“continue” back through planning | Resume takes an owner-scoped job ID and copies its private checkpoint into a new attempt. A brief-only rebuild is an explicit action, never the implicit fallback. Migration `0005_studio_checkpoints`; local deployment not performed in this pass. |
 | D51 | The studio takes a **32k-character brief** | 600 characters | the cap was a text-input guard, not a model limit: it refused a real spec (canvas, WebAudio, phase timings, scoring). The planner, coder and source reviewer all receive the original brief so exact requirements survive planning. |
 | D52 | **64k output tokens** per call, every call | 128k | what was asked for, and enough for a ~200 KB artifact in one completion; the continuation loop still splices a second window on when a file runs longer, so the smaller ceiling costs a round-trip only for the biggest builds |
 | D53 | **Thinking level** is a per-request choice (default/low/medium/high) | one fixed reasoning budget | `reasoning_effort` is accepted by both studio models on this gateway (verified: low/medium/high all 200). "default" sends nothing, so a model that has no such knob is never sent an unknown field |
@@ -307,6 +312,7 @@ pinning, sprite catalogue, sound catalogue, the four gates and the serve path.
 
 ## 10. Known gaps
 
+- Studio is still a staged server pipeline, not the browser ReAct agent. Checkpoints do not reconnect an open SSE stream or recover partial model output from old attempts. Live-provider success/latency at scale is not yet measured.
 - 3D cards run at 14 fps under the headless software rasteriser at 4× CPU (58–61
   fps for 2D). Not a phone measurement, but a real signal: a 3D card is the only
   class that can miss frame budget, so it should stay out of the default feed mix.
@@ -328,8 +334,7 @@ pinning, sprite catalogue, sound catalogue, the four gates and the serve path.
 ## 11. Next
 
 1. Run the visual gate on the whole feed and re-generate the worst cards.
-2. Turn critical visual findings into a hard publish block (today they only
-   trigger one repair pass).
+2. Measure live checkpoint recovery and patch quality across real briefs and both Studio models.
 3. Asset registry + Kenney subset + inline budget check (Section 9).
 4. A playtest agent that tries to reach the goal, not just to touch the screen.
 5. Replace the keyword template matcher with a model call, cached to disk.

@@ -20,8 +20,11 @@ export function buildBudget(options: GenerationOptions, provider: AiProvider, st
     generateText(prompt, opts) {
       const currentStage = stage();
       const limit = currentStage === 'generating' ? 170_000 : currentStage === 'repairing' ? 70_000 : 45_000;
-      const callSignal = AbortSignal.any([signal, AbortSignal.timeout(limit), ...(opts?.signal ? [opts.signal] : [])]);
-      return withSignal(callSignal, () => provider.generateText(prompt, { ...opts, stage: currentStage, signal: callSignal }));
+      const deadline = new AbortController();
+      const timeout = setTimeout(() => deadline.abort(new Error(`The model timed out during ${currentStage} after ${limit / 1000}s.`)), limit);
+      const callSignal = AbortSignal.any([signal, deadline.signal, ...(opts?.signal ? [opts.signal] : [])]);
+      return withSignal(callSignal, () => provider.generateText(prompt, { ...opts, stage: currentStage, signal: callSignal }))
+        .finally(() => clearTimeout(timeout));
     },
   };
   return { signal, provider: boundedProvider, dispose: () => clearTimeout(timer) };

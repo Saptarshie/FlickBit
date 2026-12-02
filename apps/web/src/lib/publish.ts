@@ -1,8 +1,9 @@
-import { and, desc, eq, isNull, ne, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull, ne, or, sql } from 'drizzle-orm';
 import * as schema from '@playloop/db';
 import { embedText, toVectorLiteral } from '@playloop/ai';
 import type { getDb } from '@/lib/db';
 import { ownedThread } from '@/lib/studio-threads';
+import { latestStudioJob } from '@/lib/studio-checkpoints';
 
 type Db = ReturnType<typeof getDb>;
 
@@ -47,10 +48,12 @@ export async function publishArtifact(db: Db, input: PublishInput): Promise<Publ
     let versionNo = input.versionNo ?? 1;
     const threadId = input.threadId;
     const { delivery } = input;
+    let currentVersionId: string | null = null;
     if (targetGameId) {
-      const [current] = await tx.select({ id: schema.games.id }).from(schema.games)
+      const [current] = await tx.select({ versionId: schema.games.publishedVersionId }).from(schema.games)
         .where(and(eq(schema.games.id, targetGameId), eq(schema.games.creatorId, creatorId), isNull(schema.games.deletedAt))).for('update').limit(1);
       if (!current) throw new PublishTargetGone('This game is no longer available to edit.');
+      currentVersionId = current.versionId;
     }
     if (threadId) {
       const [thread] = await tx.select({ gameId: schema.studioThreads.gameId }).from(schema.studioThreads)
@@ -67,14 +70,24 @@ export async function publishArtifact(db: Db, input: PublishInput): Promise<Publ
         if (completed) return { ...completed, reused: true };
       }
       if (!thread || thread.gameId !== targetGameId) throw new PublishTargetGone('This chat or its game changed while building. Reopen the chat and try again.');
+      if (delivery) {
+        const job = await latestStudioJob(tx, creatorId, threadId, true);
+        if (!job || job.id !== delivery.jobId || job.stage === 'superseded' || job.status === 'canceled' || job.status === 'succeeded') {
+          throw new PublishTargetGone('The saved build is no longer available.');
+        }
+        if (targetGameId && job.baseVersionId && currentVersionId !== job.baseVersionId) {
+          throw new PublishTargetGone('A newer game version exists. This older attempt cannot overwrite it.');
+        }
+      }
     }
     async function recordDelivery(result: PublishResult): Promise<PublishResult> {
       if (!delivery) return result;
       if (!threadId) throw new Error('A saved build must belong to a chat');
-      const [job] = await tx.update(schema.generationJobs).set({ status: 'succeeded', stage: 'done', error: null,
+      const [job] = await tx.update(schema.generationJobs).set({ status: 'succeeded', stage: 'done', error: null, studioCheckpoint: null,
         gameId: result.gameId, resultVersionId: result.versionId, finishedAt: new Date() })
         .where(and(eq(schema.generationJobs.id, delivery.jobId), eq(schema.generationJobs.userId, creatorId),
-          eq(schema.generationJobs.threadId, threadId), ne(schema.generationJobs.status, 'succeeded')))
+          eq(schema.generationJobs.threadId, threadId), ne(schema.generationJobs.status, 'succeeded'),
+          or(isNull(schema.generationJobs.stage), ne(schema.generationJobs.stage, 'superseded'))))
         .returning({ id: schema.generationJobs.id });
       if (!job) throw new PublishTargetGone('The saved build is no longer available.');
       await tx.insert(schema.chatMessages).values({ threadId, userId: creatorId, gameId: result.gameId,

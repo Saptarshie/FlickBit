@@ -48,7 +48,9 @@ Update this file whenever a feature lands or regresses.
 - [x] `/studio` prompt → plan → generate → validate → publish
 - [x] Remix flow (`/studio?remix=<id>`)
 - [x] Create button visible in the app chrome (bottom nav + feed top bar)
-- [x] Progress UI shows real stages + errors with a retry
+- [x] Progress UI shows stages, errors and the next saved checkpoint when available
+- [x] Resume latest unfinished attempt without replaying completed model stages
+- [ ] Continue a provider completion mid-stream or reattach to its active SSE connection
 - [x] Generated game preview + publish
 - [x] My games list (own profile grid)
 

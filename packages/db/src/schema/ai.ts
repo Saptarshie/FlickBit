@@ -21,6 +21,7 @@ export const generationJobs = pgTable('generation_jobs', {
   threadId: uuid('thread_id').references(() => studioThreads.id, { onDelete: 'set null' }),
   traceId: text('trace_id'),
   studioRequest: jsonb('studio_request'),
+  studioCheckpoint: jsonb('studio_checkpoint'),
   kind: genKind('kind').notNull(),
   prompt: text('prompt').notNull(),
   baseVersionId: uuid('base_version_id').references(() => gameVersions.id),
