@@ -23,7 +23,7 @@ Respond ONLY with a valid JSON object matching this schema:
   "winCondition": "Optional win condition",
   "loseCondition": "How the player loses/dies",
   "audioNotes": "WebAudio sound effect notes",
-  "runtime": "phaser4 | micro | babylon",
+  "runtime": "phaser4 | micro | ludra | babylon",
   "runtimeReason": "One sentence: why that engine"
 }
 
@@ -34,6 +34,11 @@ RUNTIME CHOICE — this is a real decision, make it deliberately:
   whenever the game benefits from any of those: platformers, shooters with
   waves, boss fights, physics toys, anything that moves more than ~40 objects,
   anything needing smooth camera work or particle juice.
+- "ludra" is the agent-native 2D engine: scenes are JSON, the simulation is deterministic,
+  and the engine can prove a level is completable without a browser. Choose it for a small,
+  rules-shaped 2D game where correctness matters more than spectacle — a precision
+  platformer, a puzzle, a one-mechanic arcade game. Do not choose it for anything needing
+  many objects, particles or camera work; that is Phaser.
 - "babylon" is the 3D engine. Choose it ONLY when the game genuinely needs a
   third dimension — a 3D endless runner, a 3D maze, a rotating 3D puzzle, a
   low-poly driving game. A 2D game rendered in 3D is a waste of 411 KB and a

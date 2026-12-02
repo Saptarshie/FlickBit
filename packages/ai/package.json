@@ -14,7 +14,9 @@
     "@playloop/gamekit": "workspace:*",
     "@playloop/sdk": "workspace:*",
     "zod": "^4.6.7",
-    "@playloop/assets": "workspace:*"
+    "@playloop/assets": "workspace:*",
+    "@playloop/engines-ludra": "workspace:*",
+    "@ludra/core": "0.97.0"
   },
   "devDependencies": {
     "@types/node": "^22.13.10",

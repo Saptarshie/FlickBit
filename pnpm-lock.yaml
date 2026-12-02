@@ -173,9 +173,15 @@ importers:
 
   packages/ai:
     dependencies:
+      '@ludra/core':
+        specifier: 0.97.0
+        version: 0.97.0
       '@playloop/assets':
         specifier: workspace:*
         version: link:../assets
+      '@playloop/engines-ludra':
+        specifier: workspace:*
+        version: link:../engines/ludra
       '@playloop/gamekit':
         specifier: workspace:*
         version: link:../gamekit

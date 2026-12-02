@@ -123,11 +123,19 @@ describe('buildLudraArtifact', () => {
     runtimeUrl: '/r/ludra@0.97.0-abc123.js',
   });
 
-  it('carries the manifest, the scene and the scripts as inline JSON', () => {
+  it('carries the manifest and the scene as inline JSON', () => {
     expect(html).toContain('id="pl-manifest"');
     expect(html).toContain('id="pl-ludra-scene"');
-    expect(html).toContain('id="pl-ludra-scripts"');
     expect(html).toContain('"runtime":"ludra"');
+  });
+
+  it('emits scripts as an object literal, so the artifact has no dynamic code', () => {
+    // `new Function` is on the artifact validator's forbidden list — and it stays
+    // forbidden for Ludra games: the source is already an expression, so a literal works.
+    expect(html).toContain('window.__LUDRA_SCRIPTS__ = {');
+    expect(html).toContain('({ update() {} })');
+    expect(html).not.toContain('new Function');
+    expect(html).not.toContain('eval(');
   });
 
   it('loads the engine from the pinned runtime URL and nothing else remote', () => {

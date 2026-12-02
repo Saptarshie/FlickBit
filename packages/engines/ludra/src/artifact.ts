@@ -22,8 +22,11 @@ export type ArtifactInput = {
   scene: Record<string, unknown>;
   scripts?: Record<string, string>;
   manifest: ManifestLike;
-  /** Absolute or root-relative URL of the shared Ludra runtime (from the play origin). */
-  runtimeUrl: string;
+  /**
+   * URL of the shared Ludra runtime. Omit it and the platform injects the pinned tag at
+   * serve time (the same path Phaser and Babylon take), which is what published artifacts do.
+   */
+  runtimeUrl?: string;
   /** Logical canvas size; the scene's world size is used when omitted. */
   width?: number;
   height?: number;
@@ -44,19 +47,13 @@ function scriptSafe(json: string): string {
 const BOOT = `
 (function () {
   var sceneEl = document.getElementById('pl-ludra-scene');
-  var scriptsEl = document.getElementById('pl-ludra-scripts');
   var canvas = document.getElementById('game');
   if (!sceneEl || !canvas) return;
 
   var scene = JSON.parse(sceneEl.textContent || '{}');
-  var sources = JSON.parse((scriptsEl && scriptsEl.textContent) || '{}');
-  var loaded = {};
-
-  function compile(source) {
-    // Scripts are parenthesised object expressions, checked at build time. Evaluating
-    // them here keeps the artifact free of bundlers and import maps.
-    return new Function('return (' + source + ');')();
-  }
+  // Scripts arrive as a plain object literal in their own script block: no eval, no
+  // Function constructor, and the artifact validator's ban on dynamic code keeps holding.
+  var scripts = window.__LUDRA_SCRIPTS__ || {};
 
   function fit() {
     var world = scene.world || {};
@@ -78,9 +75,8 @@ const BOOT = `
   api
     .startGame(canvas, scene, {
       loadScript: function (path) {
-        if (!(path in sources)) return Promise.reject(new Error('script not in artifact: ' + path));
-        if (!loaded[path]) loaded[path] = { default: compile(sources[path]) };
-        return Promise.resolve(loaded[path]);
+        if (!(path in scripts)) return Promise.reject(new Error('script not in artifact: ' + path));
+        return Promise.resolve({ default: scripts[path] });
       },
       assetUrl: function (path) {
         // No asset table in this build: fail loudly rather than fetch a URL the CSP
@@ -106,12 +102,20 @@ export function buildLudraArtifact(input: ArtifactInput): string {
   const height = input.height ?? world.height ?? 270;
   const background = typeof world.background === 'string' ? world.background : '#000';
 
+  // The engine ships on-screen buttons for the actions a scene uses, plus keyboard. So the
+  // declared control scheme is a fact about the engine, not a claim by the model: a scene
+  // that says "swipe" would tell the player to swipe at a game that wants a thumb on a
+  // button, and it would fail our own drag gate for the wrong reason.
+  const declared = String(input.manifest.controls ?? 'buttons').toLowerCase();
+  const controls = declared === 'tap' ? 'tap' : 'buttons';
+
   const manifest = {
     sdkVersion: 1,
     orientation: input.manifest.orientation ?? 'any',
     scoring: input.manifest.scoring ?? 'higher',
     tags: input.manifest.tags ?? [],
     ...input.manifest,
+    controls,
     runtime: 'ludra',
   };
 
@@ -123,7 +127,7 @@ export function buildLudraArtifact(input: ArtifactInput): string {
 <title>${escapeHtml(input.manifest.title)}</title>
 <script type="application/json" id="pl-manifest">${scriptSafe(JSON.stringify(manifest))}</script>
 <script type="application/json" id="pl-ludra-scene">${scriptSafe(JSON.stringify(input.scene))}</script>
-<script type="application/json" id="pl-ludra-scripts">${scriptSafe(JSON.stringify(input.scripts ?? {}))}</script>
+<script>window.__LUDRA_SCRIPTS__ = {${scriptLiteral(input.scripts ?? {})}};</script>
 <style>
   html, body { margin: 0; height: 100%; background: ${background}; overflow: hidden; }
   body { display: flex; align-items: center; justify-content: center; }
@@ -132,11 +136,25 @@ export function buildLudraArtifact(input: ArtifactInput): string {
 </head>
 <body>
 <canvas id="game" width="${width}" height="${height}"></canvas>
-<script src="${input.runtimeUrl}"></script>
+${input.runtimeUrl ? `<script src="${input.runtimeUrl}"></script>` : ''}
 <script>${BOOT}</script>
 </body>
 </html>
 `;
+}
+
+/**
+ * Scripts as an object literal, not JSON.
+ *
+ * The sources are already JavaScript expressions, so emitting them as `"key": (expr)`
+ * skips the eval step entirely: the browser parses them once, a syntax error is loud,
+ * and our artifact validator's "no dynamic code" rule stays true for Ludra games too.
+ */
+function scriptLiteral(scripts: Record<string, string>): string {
+  const entries = Object.entries(scripts).map(
+    ([path, source]) => `${JSON.stringify(path)}: (${source.trim()})`,
+  );
+  return entries.join(',\n');
 }
 
 function escapeHtml(text: string): string {

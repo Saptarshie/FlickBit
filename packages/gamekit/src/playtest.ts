@@ -306,7 +306,10 @@ export async function playtest(html: string, options: PlaytestOptions = {}): Pro
       swipeMoved = midDrag.some((frame) => !frame.equals(afterDown));
 
       const declared = (manifest?.controls ?? 'tap').toLowerCase();
-      const wantsHorizontal = /swipe|drag|mixed|joystick|buttons/.test(declared);
+      // Buttons are tap targets, not a drag surface: the tap loop above already exercises
+      // them. Requiring a horizontal drag from a button game was a false positive that
+      // hit every on-screen-button build, not just Ludra's.
+      const wantsHorizontal = /swipe|drag|mixed|joystick/.test(declared);
       if (wantsHorizontal && !swipeMoved) {
         defects.push(
           `controls declare "${declared}" but a left-to-right drag changed nothing — horizontal input is not wired`,

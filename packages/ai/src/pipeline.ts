@@ -9,6 +9,7 @@ import { reviewVisual, visualDefects, type VisualReview } from './visual';
 import { extractManifest } from '@playloop/gamekit';
 import { extractOrGenerateMetadata } from './metadata';
 import { planGame } from './planner';
+import { generateLudraGame, repairLudraGame, sceneFromArtifact, type LudraGame } from './ludra';
 import { repairCode } from './repair';
 import { reviewGame } from './review';
 import { extractPlan, sectionIndex, type RepairNote } from './plan';
@@ -204,7 +205,29 @@ export async function runGenerationPipeline(
     imageDataUrl,
     ...(catalogue.length > 0 ? { assetCatalogue: rankCatalogue(catalogue, spec) } : {}),
   };
-  let code = await generateCode(prompt, spec, provider, codeOptions);
+  // A Ludra game is authored as scene JSON, not as an HTML file: the coder turn writes a
+  // few hundred bytes of data and the platform builds the artifact around it. The rest of
+  // the pipeline — static gate, smoke, playtest, visual, QA — is unchanged, because the
+  // output is still one HTML artifact with a pl-manifest.
+  const chosenRuntime = resolveRuntime(spec.runtime);
+  /**
+   * A Ludra artifact is built by us from scene JSON, not written as free-form HTML. That
+   * means the HTML-repair path is wrong for it: asking the model to "return the complete
+   * corrected document" would replace our generated artifact with a hand-written page and
+   * throw the scene away. Ludra defects are fixed in the scene, before the artifact exists.
+   */
+  const isLudra = chosenRuntime.id === 'ludra';
+  let ludraGame: LudraGame | null = null;
+  let code: string;
+  if (isLudra) {
+    const built = await generateLudraGame(prompt, spec, provider, {
+      onProgress: (message) => reportProgress({ stage: 'generating', message, progressPercent: 35 }),
+    });
+    ludraGame = built.game;
+    code = built.html;
+  } else {
+    code = await generateCode(prompt, spec, provider, codeOptions);
+  }
 
   // The engine is chosen by the planner and stamped by the platform: the
   // manifest is rewritten, never dictated by the model, and `micro` (the
@@ -222,10 +245,34 @@ export async function runGenerationPipeline(
   // What every repair already changed. Passed back so the next repair cannot undo it.
   const journal: RepairNote[] = [];
   const planCtx = () => ({ plan: extractPlan(code), journal, sections: sectionIndex(code) });
+
+  /**
+   * A Ludra artifact is generated, not authored: it is scene JSON rendered by our builder.
+   * The HTML repair path would replace it with a hand-written page and lose the scene, so
+   * any defect found after the build is reported, never "fixed" by rewriting the file.
+   */
+  const repairArtifact = async (defects: string[], stage: string): Promise<string> => {
+    if (isLudra) {
+      // A defect found after the build is still a fact about the scene: plate width, hazard
+      // placement, a goal that cannot be reached. Regenerate the scene, rebuild the artifact.
+      if (!ludraGame) throw new Error(`Ludra build failed ${stage}: no scene to repair (${defects.join('; ')})`);
+      const repaired = await repairLudraGame(ludraGame, defects, provider, { spec });
+      ludraGame = repaired.game;
+      return repaired.html;
+    }
+    return repairCode(code, { ok: false, errors: defects, warnings: [] } as unknown as ValidationResult, provider, defects, planCtx());
+  };
+
   const note = (stage: string, issue: string) =>
     journal.push({ attempt: repairsCount, stage, issue: String(issue ?? '').slice(0, 160) });
 
   while (validateReport.errors.length > 0 && repairsCount < maxRepairs) {
+    if (isLudra) {
+      // The scene already passed the engine's validation, so this is either our builder's
+      // bug or a scene rule we only check on the built file. Report it rather than letting
+      // a model rewrite the artifact.
+      throw new Error(`Ludra artifact failed static validation: ${validateReport.errors.join('; ')}`);
+    }
     repairsCount += 1;
     reportProgress({
       stage: 'repairing',
@@ -271,7 +318,7 @@ export async function runGenerationPipeline(
         message: `Fixing runtime defects: ${defects[0] ?? 'unknown'}`.slice(0, 120),
         progressPercent: 76,
       });
-      code = await repairCode(code, { ok: false, errors: defects, warnings: [] } as unknown as ValidationResult, provider, defects, planCtx());
+      code = await repairArtifact(defects, 'at runtime');
       note('smoke', defects[0] ?? 'runtime defect');
       validateReport = validateGame(code);
       if (validateReport.errors.length > 0) break;
@@ -284,7 +331,7 @@ export async function runGenerationPipeline(
   // a model that merely *declares* four assets in pl-manifest satisfies a regex over
   // the raw file while drawing nothing but shapes. Look for a reference outside the
   // manifest, and prefer one that appears in a load/draw call.
-  if (catalogue.length > 0) {
+  if (catalogue.length > 0 && !isLudra) {
     const manifestBlock = /<script[^>]*id=["']pl-manifest["'][^>]*>[\s\S]*?<\/script>/i.exec(code)?.[0] ?? '';
     const bodyCode = code.replace(manifestBlock, '');
     const referenced = (bodyCode.match(/\/a\/[0-9a-f]{16}\.(?:webp|png|ogg|mp3|glb)/g) ?? []).length;
@@ -325,6 +372,11 @@ export async function runGenerationPipeline(
     const bodyCode = code.replace(/<script[^>]*id=["']pl-manifest["'][^>]*>[\s\S]*?<\/script>/i, '');
     if (manifest?.scoring === 'higher' && !/PlayLoop\.submitScore\s*\(/.test(bodyCode) && repairsCount < MAX_TOTAL_REPAIRS) {
       reportProgress({ stage: 'repairing', message: 'Making the score live...', progressPercent: 82 });
+      if (isLudra) {
+        // The score gate is about the artifact's own code, which we generate: a miss here
+        // is a bug in our builder, not something the model should rewrite.
+        throw new Error('Ludra build failed the score gate: PlayLoop.submitScore() is never called');
+      }
       code = await repairCode(
         code,
         {
@@ -400,13 +452,7 @@ export async function runGenerationPipeline(
         message: `Fixing play defects: ${playtest.defects[0] ?? 'unknown'}`.slice(0, 120),
         progressPercent: 83,
       });
-      code = await repairCode(
-        code,
-        { ok: false, errors: playtest.defects, warnings: [] } as unknown as ValidationResult,
-        provider,
-        playtest.defects,
-        planCtx(),
-      );
+      code = await repairArtifact(playtest.defects, 'in playtest');
       note('playtest', playtest.defects[0] ?? 'play defect');
       validateReport = validateGame(code);
       if (validateReport.errors.length > 0) break;
@@ -449,13 +495,7 @@ export async function runGenerationPipeline(
           progressPercent: 86,
         });
         const feedback = visualDefects(visual);
-        code = await repairCode(
-          code,
-          { ok: false, errors: feedback, warnings: [] } as unknown as ValidationResult,
-          provider,
-          feedback,
-          planCtx(),
-        );
+        code = await repairArtifact(feedback, 'in visual review');
         note('visual', blocking[0]?.issue ?? 'visual defect');
         validateReport = validateGame(code);
       }
@@ -476,7 +516,23 @@ export async function runGenerationPipeline(
       message: 'QA is reviewing the build against the quality bar...',
       progressPercent: 85,
     });
-    review = await reviewGame({ code, spec, design, smoke, provider });
+    // For an engine build the game is the scene, not the wrapper that boots it: hand the
+    // critic the data it can actually change, and tell it what the engine already owns.
+    const ludraScene = isLudra ? sceneFromArtifact(code) : null;
+    review = await reviewGame({
+      code: ludraScene ? JSON.stringify(ludraScene, null, 2) : code,
+      spec,
+      design,
+      smoke,
+      provider,
+      engine: isLudra
+        ? {
+            id: 'ludra',
+            language: 'json',
+            note: 'The artifact is a bootstrap around this scene.',
+          }
+        : undefined,
+    });
 
     const critical = review.issues.filter((issue) => issue.severity === 'critical');
     const majors = review.issues.filter((issue) => issue.severity === 'major');
@@ -494,7 +550,7 @@ export async function runGenerationPipeline(
       const feedback = review.issues
         .slice(0, 6)
         .map((issue) => `[${issue.severity}] ${issue.issue} -> ${issue.fix}`);
-      code = await repairCode(code, { ok: false, errors: feedback, warnings: [] } as unknown as ValidationResult, provider, feedback, planCtx());
+      code = await repairArtifact(feedback, 'in QA review');
       note('qa', (critical[0] ?? majors[0])?.issue ?? 'review issue');
       validateReport = validateGame(code);
       if (validateReport.errors.length === 0 && options.smoke) {
