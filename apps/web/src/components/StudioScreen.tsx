@@ -191,6 +191,13 @@ export function StudioScreen() {
     const asked = prompt.trim();
     if (!asked) return;
 
+    // A follow-up on an existing build is already specific — it is about the game in front
+    // of the creator. Asking "which kind of game?" there would be noise.
+    if (gameId) {
+      void runGeneration(asked);
+      return;
+    }
+
     setChecking(true);
     try {
       const res = await fetch('/api/studio/clarify', {
