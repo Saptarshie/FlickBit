@@ -5,6 +5,7 @@ import { useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { SHIM_VERSION } from '@playloop/sdk';
 import { artifactSrc } from '@/lib/artifact-url';
+import { STUDIO_MODELS, defaultModelId } from '@/lib/studio-models';
 
 type Turn = {
   id: string;
@@ -57,6 +58,11 @@ export function StudioScreen() {
   const remixId = searchParams.get('remix');
 
   const [gameId, setGameId] = useState<string | null>(null);
+  const [model, setModel] = useState<string>(defaultModelId());
+  /** Questions the front desk asked about the current brief, with the answers so far. */
+  const [questions, setQuestions] = useState<{ id: string; question: string; options?: string[] }[]>([]);
+  const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [checking, setChecking] = useState(false);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [prompt, setPrompt] = useState('');
   const [templateId, setTemplateId] = useState('');
@@ -120,8 +126,17 @@ export function StudioScreen() {
   }, [remixId]);
 
   useEffect(() => {
+    const saved = window.localStorage.getItem('playloop.studio.model');
+    if (saved && STUDIO_MODELS.some((m) => m.id === saved)) setModel(saved);
+  }, []);
+
+  useEffect(() => {
+    window.localStorage.setItem('playloop.studio.model', model);
+  }, [model]);
+
+  useEffect(() => {
     threadRef.current?.scrollTo({ top: threadRef.current.scrollHeight, behavior: 'smooth' });
-  }, [turns.length, isGenerating]);
+  }, [turns.length, isGenerating, questions.length]);
 
   useEffect(() => {
     if (!isGenerating) return;
@@ -151,10 +166,72 @@ export function StudioScreen() {
     }
   }, []);
 
+  /**
+   * The front desk, then the build.
+   *
+   * A one-word line used to go straight to an eight-minute generation and come back with a
+   * stranger's guess. Now the studio asks first — and once the questions are on screen, the
+   * composer's answers are folded into the brief instead of being sent as a new turn.
+   */
   const submit = async (event?: React.FormEvent) => {
     event?.preventDefault();
+    if (isGenerating || checking) return;
+
+    if (questions.length > 0) {
+      const answered = questions.map((q) => ({ question: q.question, answer: answers[q.id] ?? '' }));
+      const complete = answered.every((a) => a.answer.trim().length > 0);
+      if (!complete) return;
+      const detailed = [prompt.trim(), ...answered.map((a) => `${a.question} ${a.answer.trim()}`)].join('. ');
+      setQuestions([]);
+      setAnswers({});
+      void runGeneration(detailed);
+      return;
+    }
+
     const asked = prompt.trim();
-    if (!asked || isGenerating) return;
+    if (!asked) return;
+
+    setChecking(true);
+    try {
+      const res = await fetch('/api/studio/clarify', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ prompt: asked, model }),
+      });
+      const body = (await res.json().catch(() => null)) as
+        | { ready: boolean; readback?: string; questions: { id: string; question: string; options?: string[] }[] }
+        | null;
+      if (body && !body.ready && body.questions.length > 0) {
+        setQuestions(body.questions);
+        setAnswers({});
+        setTurns((prev) => [
+          ...prev,
+          { id: `ask-${Date.now()}`, role: 'user', content: asked },
+          {
+            id: `desk-${Date.now()}`,
+            role: 'assistant',
+            content: 'Before I build: ' + body.questions.map((q) => q.question).join(' '),
+          },
+        ]);
+        setPrompt('');
+        return;
+      }
+    } catch {
+      /* the front desk is a courtesy, not a gate: fall through and build */
+    } finally {
+      setChecking(false);
+    }
+
+    void runGeneration(asked);
+  };
+
+  const stop = () => {
+    abortRef.current?.abort();
+    setIsGenerating(false);
+    setStage({ stage: 'stopped', message: 'Stopped. Nothing was published.' });
+  };
+
+  const runGeneration = async (asked: string) => {
 
     setIsGenerating(true);
     setStage({ stage: 'spec', message: 'Waking the team…' });
@@ -186,6 +263,7 @@ export function StudioScreen() {
           templateId: templateId || undefined,
           imageKey: imageKey ?? undefined,
           forkedFromId: remixId ?? undefined,
+          model,
         }),
       });
 
@@ -250,7 +328,15 @@ export function StudioScreen() {
         }
       }
     } catch (err) {
-      if ((err as { name?: string })?.name === 'AbortError') return;
+      if ((err as { name?: string })?.name === 'AbortError') {
+        // Stopping is a normal outcome, not a failure: say so, and never leave the turn
+        // list looking like the build simply vanished.
+        setTurns((prev) => [
+          ...prev,
+          { id: `stop-${Date.now()}`, role: 'assistant', content: 'Stopped — nothing was published.' },
+        ]);
+        return;
+      }
       const message = err instanceof Error ? err.message : 'Generation failed';
       const payload = (err as { payload?: { code?: string; sha?: string } }).payload;
       setErrorMsg(message);
@@ -336,7 +422,8 @@ export function StudioScreen() {
   const canSend = prompt.trim().length > 0 && !isGenerating;
 
   return (
-    <main className="flex h-[100dvh] flex-col bg-neutral-950 text-white">
+    <main className="flex h-[100dvh] flex-col bg-neutral-950 text-white lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(380px,44%)] lg:grid-rows-[auto_minmax(0,1fr)]">
+      <div className="flex min-h-0 flex-col lg:row-span-2 lg:border-r lg:border-neutral-800">
       <header
         className="flex items-center justify-between border-b border-neutral-800 px-4"
         style={{ paddingTop: 'env(safe-area-inset-top, 0px)', minHeight: 'calc(env(safe-area-inset-top, 0px) + 52px)' }}
@@ -522,7 +609,10 @@ export function StudioScreen() {
 
       {/* Preview */}
       {artifactUrl ? (
-        <div className="relative mx-3 overflow-hidden rounded-2xl border border-neutral-800" style={{ height: '38dvh' }}>
+        <div
+          className="relative mx-3 overflow-hidden rounded-2xl border border-neutral-800 lg:hidden"
+          style={{ height: '38dvh' }}
+        >
           <iframe
             ref={iframeRef}
             src={artifactSrc(artifactUrl, SHIM_VERSION)}
@@ -546,7 +636,7 @@ export function StudioScreen() {
               onClick={() => setShowPublish(true)}
               className="rounded-full bg-gradient-to-r from-indigo-500 to-pink-500 px-3 text-xs font-semibold"
             >
-              Published
+              Publish
             </button>
           </div>
         </div>
@@ -561,6 +651,25 @@ export function StudioScreen() {
       {/* Composer */}
       <div className="border-t border-neutral-800 p-3" style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 12px)' }}>
         {remixTitle ? <div className="mb-2 text-[11px] text-neutral-500">Remixing “{remixTitle}”</div> : null}
+        <div className="mb-2 flex items-center gap-2 text-[11px]">
+          <label className="text-neutral-500" htmlFor="studio-model">
+            Model
+          </label>
+          <select
+            id="studio-model"
+            value={model}
+            onChange={(e) => setModel(e.target.value)}
+            className="rounded-lg border border-neutral-700 bg-neutral-900 px-2 py-1 text-[11px] text-neutral-200 focus:border-indigo-500 focus:outline-none"
+          >
+            {STUDIO_MODELS.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+          <span className="truncate text-neutral-500">{STUDIO_MODELS.find((m) => m.id === model)?.blurb}</span>
+        </div>
+
         <div className="mb-2 flex gap-1.5 overflow-x-auto pb-1 text-[11px]">
           {TEMPLATES.map((t) => (
             <button
@@ -594,6 +703,37 @@ export function StudioScreen() {
           </div>
         ) : null}
 
+        {/* The front desk asked something: answer it here, then the build starts. */}
+        {questions.length > 0 ? (
+          <div className="mb-2 space-y-2 rounded-xl border border-indigo-500/30 bg-indigo-500/10 p-3">
+            {questions.map((q) => (
+              <div key={q.id}>
+                <div className="mb-1 text-[11px] font-semibold text-indigo-200">{q.question}</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {(q.options ?? []).map((option) => (
+                    <button
+                      key={option}
+                      type="button"
+                      onClick={() => setAnswers((prev) => ({ ...prev, [q.id]: option }))}
+                      className={`rounded-full px-2.5 py-1 text-[11px] ${
+                        answers[q.id] === option ? 'bg-indigo-600 text-white' : 'bg-neutral-800 text-neutral-300'
+                      }`}
+                    >
+                      {option}
+                    </button>
+                  ))}
+                  <input
+                    value={answers[q.id] ?? ''}
+                    onChange={(e) => setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                    placeholder="or type it"
+                    className="min-w-24 flex-1 rounded-full border border-neutral-700 bg-neutral-900 px-2.5 py-1 text-[11px] placeholder-neutral-500 focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : null}
+
         <form onSubmit={submit} className="flex items-end gap-2">
           <label className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-neutral-700 bg-neutral-900 text-neutral-400 hover:text-white">
             <input
@@ -608,22 +748,91 @@ export function StudioScreen() {
             />
             {uploading ? '…' : '🖼'}
           </label>
-          <input
+          <textarea
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
+            onKeyDown={(e) => {
+              // Enter writes a line; ⌘/Ctrl+Enter sends. A generation takes minutes, so a
+              // stray Enter after a half-typed idea must not launch it.
+              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                e.preventDefault();
+                void submit();
+              }
+            }}
+            rows={1}
             disabled={isGenerating}
-            placeholder={gameId ? 'Change something: “jump higher”, “add a shield”…' : 'e.g. Cyberpunk flappy bird with lasers…'}
-            className="min-w-0 flex-1 rounded-xl border border-neutral-700 bg-neutral-900 px-3 py-2.5 text-sm placeholder-neutral-500 focus:border-indigo-500 focus:outline-none"
+            placeholder={
+              questions.length > 0
+                ? 'Answer above, then send'
+                : gameId
+                  ? 'Change something: “jump higher”, “add a shield”… (⌘↵ to send)'
+                  : 'e.g. Cyberpunk flappy bird with lasers… (⌘↵ to send)'
+            }
+            className="max-h-32 min-w-0 flex-1 resize-none rounded-xl border border-neutral-700 bg-neutral-900 px-3 py-2.5 text-sm placeholder-neutral-500 focus:border-indigo-500 focus:outline-none"
           />
-          <button
-            type="submit"
-            disabled={!canSend}
-            className="shrink-0 rounded-xl bg-gradient-to-r from-indigo-500 to-pink-500 px-4 py-2.5 text-sm font-semibold disabled:opacity-40"
-          >
-            {isGenerating ? '…' : gameId ? 'Refine' : '✨ Vibe'}
-          </button>
+          {isGenerating ? (
+            <button
+              type="button"
+              onClick={stop}
+              className="shrink-0 rounded-xl border border-red-500/50 bg-red-500/15 px-4 py-2.5 text-sm font-semibold text-red-200 hover:bg-red-500/25"
+            >
+              Stop
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={!canSend && questions.length === 0}
+              className="shrink-0 rounded-xl bg-gradient-to-r from-indigo-500 to-pink-500 px-4 py-2.5 text-sm font-semibold disabled:opacity-40"
+            >
+              {checking ? '…' : questions.length > 0 ? 'Build' : gameId ? 'Refine' : '✨ Vibe'}
+            </button>
+          )}
         </form>
       </div>
+
+      </div>
+
+      {/* Desktop: the build lives beside the conversation, large enough to actually play.
+          On a phone there is no room for both, so the same iframe stays inline above the
+          composer and this column is hidden. */}
+      <aside className="hidden min-h-0 flex-col border-l border-neutral-800 bg-neutral-900/40 lg:flex">
+        <div className="flex items-center justify-between border-b border-neutral-800 px-3 py-2">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400">Preview</div>
+          <div className="flex items-center gap-1.5">
+            {artifactUrl ? (
+              <button
+                type="button"
+                onClick={() => {
+                  if (iframeRef.current) iframeRef.current.src = artifactSrc(artifactUrl, SHIM_VERSION);
+                }}
+                className="rounded-lg border border-neutral-700 bg-neutral-900 px-2 py-1 text-[11px] hover:border-neutral-500"
+              >
+                ↻ Restart
+              </button>
+            ) : null}
+            <Link
+              href={gameId ? `/g/${gameId}` : '/'}
+              className="rounded-lg border border-neutral-700 bg-neutral-900 px-2 py-1 text-[11px] hover:border-neutral-500"
+            >
+              Open
+            </Link>
+          </div>
+        </div>
+        <div className="relative min-h-0 flex-1 bg-black">
+          {artifactUrl ? (
+            <iframe
+              src={artifactSrc(artifactUrl, SHIM_VERSION)}
+              sandbox="allow-scripts"
+              title="Game preview (desktop)"
+              className="h-full w-full border-0"
+            />
+          ) : (
+            <div className="flex h-full items-center justify-center px-6 text-center text-xs text-neutral-500">
+              {isGenerating ? 'Building…' : 'The game appears here once the first build lands.'}
+            </div>
+          )}
+        </div>
+      </aside>
 
       {showPublish ? (
         <div

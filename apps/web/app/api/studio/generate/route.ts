@@ -1,4 +1,5 @@
 import { playOriginFor } from '@/lib/play-origin';
+import { resolveStudioModel } from '@/lib/studio-models';
 import { z } from 'zod';
 import { NextRequest } from 'next/server';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -15,8 +16,10 @@ import * as schema from '@playloop/db';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import {
   MockAiProvider,
+  type AiProvider,
   embedText,
   providerFromEnv,
+  providerForModel,
   runGenerationPipeline,
   toVectorLiteral,
   type PlaytestSummary,
@@ -41,6 +44,8 @@ const bodySchema = z.object({
   templateId: z.string().max(64).nullish(),
   imageKey: z.string().max(128).nullish(),
   forkedFromId: z.uuid().nullish(),
+  // Optional: the picker's model id. Validated against the studio list, not the gateway.
+  model: z.string().max(120).nullish(),
 });
 
 type Body = z.infer<typeof bodySchema>;
@@ -295,6 +300,10 @@ export async function POST(req: NextRequest) {
     console.warn('[studio] could not record the turn:', err instanceof Error ? err.message : err);
   }
 
+  // The picker sends an id; the list decides whether it is real. An unknown id falls back
+  // to the default rather than being forwarded to the gateway.
+  const chosenModel = resolveStudioModel(typeof body.model === 'string' ? body.model : null);
+
   const artifactDir = artifactsDir();
   const playOrigin = playOriginFor(req.headers.get('host'));
   const imageDataUrl = await conceptImageDataUrl(body.imageKey ?? undefined);
@@ -308,13 +317,31 @@ export async function POST(req: NextRequest) {
     await writer.write(encoder.encode(payload));
   };
 
+  /**
+   * Stop means stop.
+   *
+   * The Stop button aborts the fetch, so the request signal fires; that cancels whatever
+   * completion is in flight and every later one, instead of letting an orphaned build run
+   * for another eight minutes and hold a generation slot.
+   */
+  const cancel = new AbortController();
+  if (req.signal.aborted) cancel.abort();
+  else req.signal.addEventListener('abort', () => cancel.abort(), { once: true });
+
   (async () => {
     try {
-      const provider = providerFromEnv() ?? new MockAiProvider();
+      const live = chosenModel ? providerForModel(chosenModel.id) : providerFromEnv();
+      const base = live ?? new MockAiProvider();
+      const provider: AiProvider = {
+        generateText: async (prompt, options = {}) => {
+          if (cancel.signal.aborted) throw new Error('cancelled by the creator');
+          return base.generateText(prompt, { ...options, signal: cancel.signal });
+        },
+      };
       await sendEvent('progress', {
         stage: 'spec',
-        message: providerFromEnv()
-          ? `Planning with ${process.env.LLM_MODEL}`
+        message: live
+          ? `Planning with ${chosenModel?.label ?? process.env.LLM_MODEL}`
           : 'LLM not configured — using the offline template provider',
         progressPercent: 5,
       });

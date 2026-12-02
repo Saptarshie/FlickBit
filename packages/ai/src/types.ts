@@ -176,6 +176,12 @@ export type GenerationOptions = {
 export interface AiProvider {
   generateText(
     prompt: string,
-    options?: { systemPrompt?: string; temperature?: number; images?: string[] },
+    options?: {
+      systemPrompt?: string;
+      temperature?: number;
+      images?: string[];
+      /** Aborts the in-flight request: the studio's Stop button, and a closed SSE stream. */
+      signal?: AbortSignal;
+    },
   ): Promise<string>;
 }

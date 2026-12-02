@@ -70,7 +70,7 @@ export class OpenAiCompatProvider implements AiProvider {
 
   async generateText(
     prompt: string,
-    options: { systemPrompt?: string; temperature?: number; images?: string[] } = {}
+    options: { systemPrompt?: string; temperature?: number; images?: string[]; signal?: AbortSignal } = {}
   ): Promise<string> {
     const messages: ChatMessage[] = [];
     if (options.systemPrompt) messages.push({ role: 'system', content: options.systemPrompt });
@@ -89,10 +89,10 @@ export class OpenAiCompatProvider implements AiProvider {
       messages.push({ role: 'user', content: prompt });
     }
 
-    let result = await this.complete(messages, options.temperature, this.maxTokens);
+    let result = await this.complete(messages, options.temperature, this.maxTokens, options.signal);
     if (result.content.trim().length === 0) {
       // Reasoning models can spend the whole budget thinking. Retry once bigger.
-      result = await this.complete(messages, options.temperature, this.maxTokens);
+      result = await this.complete(messages, options.temperature, this.maxTokens, options.signal);
     }
     if (result.content.trim().length === 0) {
       throw new Error(
@@ -117,7 +117,8 @@ export class OpenAiCompatProvider implements AiProvider {
           },
         ],
         options.temperature,
-        this.maxTokens
+        this.maxTokens,
+        options.signal
       );
       if (continuation.content.trim().length === 0) break;
       full += continuation.content;
@@ -140,9 +141,16 @@ export class OpenAiCompatProvider implements AiProvider {
   private async complete(
     messages: ChatMessage[],
     temperature: number | undefined,
-    maxTokens: number
+    maxTokens: number,
+    signal?: AbortSignal
   ): Promise<{ content: string; finishReason: string }> {
     const controller = new AbortController();
+    // A caller's abort (the studio's Stop, or a browser that went away) ends the request
+    // now instead of when the model finishes talking.
+    if (signal) {
+      if (signal.aborted) controller.abort();
+      else signal.addEventListener('abort', () => controller.abort(), { once: true });
+    }
     // Idle timeout: a long artifact can stream for many minutes, but a stalled
     // socket should not hang the job. Every chunk re-arms the timer.
     let timer = setTimeout(() => controller.abort(), this.timeoutMs);
@@ -255,6 +263,19 @@ export function providerFromEnv(): AiProvider | null {
   const baseUrl = process.env.LLM_BASE_URL;
   const apiKey = process.env.LLM_API_KEY;
   const model = process.env.LLM_MODEL;
+  if (!baseUrl || !apiKey || !model) return null;
+  return new OpenAiCompatProvider({ baseUrl, apiKey, model });
+}
+
+/**
+ * The same credentials, a different model.
+ *
+ * The studio lets the creator pick, so the model is a request parameter — but only from the
+ * caller's allow-list. This function does not validate: the route does, against the config.
+ */
+export function providerForModel(model: string): AiProvider | null {
+  const baseUrl = process.env.LLM_BASE_URL;
+  const apiKey = process.env.LLM_API_KEY;
   if (!baseUrl || !apiKey || !model) return null;
   return new OpenAiCompatProvider({ baseUrl, apiKey, model });
 }

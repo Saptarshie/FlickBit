@@ -7,6 +7,7 @@ export * from './metadata';
 export * from './mock-provider';
 export * from './openai-provider';
 export * from './embeddings';
+export * from './brief';
 export * from './pipeline';
 export * from './visual';
 
