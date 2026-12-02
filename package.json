@@ -26,7 +26,8 @@
     "probe:playtest": "tsx scripts/probe-playtest.ts",
     "probe:visual": "tsx scripts/probe-visual.ts",
     "ingest:assets": "tsx scripts/ingest-assets.ts",
-    "verify:input": "node scripts/verify-input.mjs"
+    "verify:input": "node scripts/verify-input.mjs",
+    "traces": "node scripts/trace-report.mjs"
   },
   "devDependencies": {
     "@babylonjs/core": "^9.36.0",

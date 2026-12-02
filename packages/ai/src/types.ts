@@ -132,6 +132,8 @@ export type GeneratedGame = {
 
 export type GenerationOptions = {
   prompt: string;
+  /** Records every stage, model call and gate verdict for this build. */
+  trace?: import('./trace').Trace;
   templateId?: string;
   /** Existing artifact to edit (follow-up turn or remix). */
   baseCode?: string;
@@ -184,6 +186,8 @@ export interface AiProvider {
       signal?: AbortSignal;
       /** How much the model may think before answering. Unset means the model's default. */
       effort?: 'low' | 'medium' | 'high';
+      /** Reported when the gateway tells us what the call cost. */
+      onUsage?: (usage: { prompt: number; completion: number }) => void;
     },
   ): Promise<string>;
 }

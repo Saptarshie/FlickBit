@@ -3,6 +3,7 @@ import { resolveStudioModel, resolveThinking } from '@/lib/studio-models';
 import { z } from 'zod';
 import { NextRequest } from 'next/server';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { createWriteStream } from 'node:fs';
 import path from 'node:path';
 import { resolveViewer, SESSION_STALE } from '@/lib/session';
 import { humanizeDbError } from '@/lib/db-errors';
@@ -17,6 +18,8 @@ import { and, desc, eq, sql } from 'drizzle-orm';
 import {
   MockAiProvider,
   type AiProvider,
+  Trace,
+  tracedProvider,
   embedText,
   providerFromEnv,
   providerForModel,
@@ -327,6 +330,32 @@ export async function POST(req: NextRequest) {
    * completion is in flight and every later one, instead of letting an orphaned build run
    * for another eight minutes and hold a generation slot.
    */
+  /**
+   * Every build leaves a trace: stages, model calls with their full prompt and response,
+   * token counts from the gateway, gate verdicts, repair reasons. JSONL on disk, written as
+   * it happens, so a cancelled or crashed build still leaves a readable record. Not in the
+   * database: this is megabytes of prompt text, read by a person or a script.
+   */
+  const traceId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const traceDir = process.env.TRACES_DIR ?? path.join(process.cwd(), '.traces');
+  let traceStream: ReturnType<typeof createWriteStream> | null = null;
+  try {
+    await mkdir(traceDir, { recursive: true });
+    traceStream = createWriteStream(path.join(traceDir, `${traceId}.jsonl`), { flags: 'a' });
+  } catch (err) {
+    console.warn('[studio] tracing unavailable:', err instanceof Error ? err.message : err);
+  }
+  const trace = new Trace({
+    id: traceId,
+    sink: (line) => {
+      try {
+        traceStream?.write(line + '\n');
+      } catch {
+        /* a full disk must not fail a build */
+      }
+    },
+  });
+
   const cancel = new AbortController();
   if (req.signal.aborted) cancel.abort();
   else req.signal.addEventListener('abort', () => cancel.abort(), { once: true });
@@ -335,12 +364,16 @@ export async function POST(req: NextRequest) {
     try {
       const live = chosenModel ? providerForModel(chosenModel.id) : providerFromEnv();
       const base = live ?? new MockAiProvider();
-      const provider: AiProvider = {
+      const guarded: AiProvider = {
         generateText: async (prompt, options = {}) => {
           if (cancel.signal.aborted) throw new Error('cancelled by the creator');
           return base.generateText(prompt, { ...effortOption, ...options, signal: cancel.signal });
         },
       };
+      const provider = tracedProvider(guarded, trace, {
+        model: chosenModel?.id ?? process.env.LLM_MODEL,
+        effort,
+      });
       await sendEvent('progress', {
         stage: 'spec',
         message: live
@@ -374,6 +407,7 @@ export async function POST(req: NextRequest) {
             isRemix: Boolean(forkedFromId),
             history,
             imageDataUrl,
+            trace,
             spec: (priorSpec as never) ?? undefined,
             smoke: smokeRunner,
             playtest: (html) => playtestRunner(html, 'higher'),
@@ -487,8 +521,10 @@ export async function POST(req: NextRequest) {
         review: result.review ?? null,
         timingsMs: result.timingsMs ?? {},
         repairs: result.repairsCount,
+        traceId,
       });
     } catch (err) {
+      trace.add('error', { message: err instanceof Error ? err.message : String(err) });
       const raw = err instanceof Error ? err.message : 'Generation failed';
       const message = /Failed query:|violates |invalid input syntax/i.test(raw)
         ? humanizeDbError(err).message
@@ -518,6 +554,12 @@ export async function POST(req: NextRequest) {
         /* the client is gone; nothing left to tell */
       }
     } finally {
+      trace.add('trace_end', { events: trace.events.length });
+      try {
+        traceStream?.end();
+      } catch {
+        /* nothing to do: the file is best-effort */
+      }
       try {
         await writer.close();
       } catch {

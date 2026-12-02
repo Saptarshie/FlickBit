@@ -164,12 +164,29 @@ export async function runGenerationPipeline(
   };
   let lastStage = 'start';
 
+  const trace = options.trace;
+  trace?.add('start', {
+    promptChars: prompt.length,
+    templateId: templateId ?? null,
+    isEdit: Boolean(baseCode),
+    isRemix: Boolean(isRemix),
+    hasImage: imageDataUrl !== null && imageDataUrl !== undefined,
+  });
+
   // Stage 1: plan. A follow-up reuses the existing spec (see GenerationOptions.spec).
   let spec = options.spec;
   if (!spec) {
     reportProgress({ stage: 'spec', message: 'Planning mechanics and win/lose conditions...', progressPercent: 8 });
     spec = await planGame(prompt, provider, templateId);
   }
+  trace?.add('plan', {
+    title: spec.title,
+    genre: spec.genre,
+    templateId: spec.templateId,
+    runtime: spec.runtime ?? null,
+    controls: spec.controls ?? null,
+    concept: spec.concept,
+  });
 
   // The catalogue is read once per build: design brief and coder prompt share it.
   const catalogue = await loadAssetCatalogue();
@@ -187,6 +204,11 @@ export async function runGenerationPipeline(
     // The art director gets the same ranked shortlist the coder will, so its brief
     // can name a sprite instead of describing a shape to draw.
     design = await designGame(prompt, spec, provider, imageDataUrl, catalogue.length > 0 ? rankCatalogue(catalogue, spec, 16) : undefined);
+    trace?.add('design', {
+      visualIdentity: design.visualIdentity,
+      palette: design.palette,
+      hud: design.hud,
+    });
   }
 
   // Stage 3: code
@@ -284,6 +306,14 @@ export async function runGenerationPipeline(
     validateReport = validateGame(code);
   }
 
+  trace?.add('gate', {
+    name: 'validate',
+    ok: validateReport.errors.length === 0,
+    errors: validateReport.errors,
+    warnings: validateReport.warnings ?? [],
+    bytes: code.length,
+  });
+
   if (validateReport.errors.length > 0) {
     const errors = validateReport.errors.join('; ');
     const err = new Error(`Game artifact validation failed after ${repairsCount} repairs: ${errors}`);
@@ -302,6 +332,7 @@ export async function runGenerationPipeline(
         progressPercent: 70 + attempt * 5,
       });
       smoke = await smokeRunner(code);
+      trace?.add('gate', { name: 'smoke', attempt, ...smoke });
       if (smoke.pass) break;
 
       const defects = [
@@ -444,6 +475,7 @@ export async function runGenerationPipeline(
         progressPercent: 80 + attempt * 3,
       });
       playtest = await options.playtest(code);
+      trace?.add('gate', { name: 'playtest', attempt, ...playtest });
       if (playtest.pass) break;
 
       repairsCount += 1;
@@ -487,6 +519,13 @@ export async function runGenerationPipeline(
               issue.severity === 'critical' || (floor > 0 && visual !== null && visual.score < floor && issue.severity === 'major'),
           )
         : [];
+      if (visual) {
+        trace?.add('gate', {
+          name: 'visual',
+          score: visual.score,
+          blocking: blocking.map((b) => b.issue),
+        });
+      }
       if (visual && blocking.length > 0 && canRepair) {
         repairsCount += 1;
         reportProgress({
@@ -532,6 +571,13 @@ export async function runGenerationPipeline(
             note: 'The artifact is a bootstrap around this scene.',
           }
         : undefined,
+    });
+
+    trace?.add('gate', {
+      name: 'review',
+      verdict: review.verdict,
+      summary: review.summary,
+      issues: review.issues.map((i) => `${i.severity}: ${i.issue}`),
     });
 
     const critical = review.issues.filter((issue) => issue.severity === 'critical');
@@ -601,6 +647,13 @@ export async function runGenerationPipeline(
   const bytes = Buffer.from(code, 'utf8');
   const sha256 = createHash('sha256').update(bytes).digest('hex');
 
+  trace?.add('done', {
+    bytes: bytes.byteLength,
+    sha256,
+    repairs: repairsCount,
+    title: metadata.title,
+    timingsMs: timings,
+  });
   reportProgress({ stage: 'done', message: 'Game generated and ready to play!', progressPercent: 100 });
 
   return {

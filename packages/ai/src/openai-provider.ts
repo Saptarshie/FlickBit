@@ -78,6 +78,7 @@ export class OpenAiCompatProvider implements AiProvider {
       images?: string[];
       signal?: AbortSignal;
       effort?: 'low' | 'medium' | 'high';
+      onUsage?: (usage: { prompt: number; completion: number }) => void;
     } = {}
   ): Promise<string> {
     const messages: ChatMessage[] = [];
@@ -97,10 +98,10 @@ export class OpenAiCompatProvider implements AiProvider {
       messages.push({ role: 'user', content: prompt });
     }
 
-    let result = await this.complete(messages, options.temperature, this.maxTokens, options.signal, options.effort);
+    let result = await this.complete(messages, options.temperature, this.maxTokens, options.signal, options.effort, options.onUsage);
     if (result.content.trim().length === 0) {
       // Reasoning models can spend the whole budget thinking. Retry once bigger.
-      result = await this.complete(messages, options.temperature, this.maxTokens, options.signal, options.effort);
+      result = await this.complete(messages, options.temperature, this.maxTokens, options.signal, options.effort, options.onUsage);
     }
     if (result.content.trim().length === 0) {
       throw new Error(
@@ -127,7 +128,8 @@ export class OpenAiCompatProvider implements AiProvider {
         options.temperature,
         this.maxTokens,
         options.signal,
-        options.effort
+        options.effort,
+        options.onUsage
       );
       if (continuation.content.trim().length === 0) break;
       full += continuation.content;
@@ -152,7 +154,8 @@ export class OpenAiCompatProvider implements AiProvider {
     temperature: number | undefined,
     maxTokens: number,
     signal?: AbortSignal,
-    effort?: 'low' | 'medium' | 'high'
+    effort?: 'low' | 'medium' | 'high',
+    onUsage?: (usage: { prompt: number; completion: number }) => void
   ): Promise<{ content: string; finishReason: string }> {
     const controller = new AbortController();
     // A caller's abort (the studio's Stop, or a browser that went away) ends the request
@@ -181,6 +184,7 @@ export class OpenAiCompatProvider implements AiProvider {
           messages,
           max_tokens: maxTokens,
           stream: true,
+          stream_options: { include_usage: true },
           ...(temperature === undefined ? {} : { temperature }),
           // Verified against the gateway for both studio models: an unknown value is a
           // 400, so this is only ever sent when the caller chose a level.
@@ -230,6 +234,12 @@ export class OpenAiCompatProvider implements AiProvider {
             continue;
           }
           if (chunk.error?.message) throw new Error(`LLM error: ${chunk.error.message}`);
+          if (chunk.usage && onUsage) {
+            onUsage({
+              prompt: Number(chunk.usage.prompt_tokens ?? 0),
+              completion: Number(chunk.usage.completion_tokens ?? 0),
+            });
+          }
           const choice = chunk.choices?.[0];
           const delta = choice?.delta?.content;
           if (delta) content += delta;
@@ -252,6 +262,7 @@ export class OpenAiCompatProvider implements AiProvider {
 
 type StreamChunk = {
   choices?: { delta?: { content?: string | null; reasoning_content?: string | null }; finish_reason?: string | null }[];
+  usage?: { prompt_tokens?: number; completion_tokens?: number };
   error?: { message?: string };
 };
 

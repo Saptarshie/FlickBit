@@ -30,3 +30,6 @@ apps/play-worker/runtimes/*.js
 # Kenney source packs (23 MB, downloaded by scripts/fetch-kenney.ts)
 apps/play-worker/downloaded_assets/**
 *.zip
+
+# build traces (megabytes of prompt text, per build)
+.traces/

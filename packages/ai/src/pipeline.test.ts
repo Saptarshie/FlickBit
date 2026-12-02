@@ -69,6 +69,34 @@ describe('packages/ai pipeline', () => {
     expect(stages[stages.length - 1]).toBe('done');
   });
 
+  it('records a trace of the build: stage, plan, every model call, every gate', async () => {
+    const { Trace, tracedProvider } = await import('./trace');
+    const trace = new Trace();
+    const provider = tracedProvider(mockProvider, trace, { model: 'mock' });
+
+    await runGenerationPipeline(
+      { prompt: 'Create a space shooter with asteroids and laser cannons', trace },
+      provider,
+    );
+
+    const types = trace.events.map((e) => e.type);
+    expect(types[0]).toBe('start');
+    expect(types).toContain('plan');
+    expect(types.at(-1)).toBe('done');
+
+    const calls = trace.events.filter((e) => e.type === 'llm');
+    expect(calls.length).toBeGreaterThanOrEqual(2); // plan at minimum, then the code
+    // The full prompt and response are kept: a trace you cannot read is just a metric.
+    expect((calls[0]?.prompt as { text: string }).text.length).toBeGreaterThan(0);
+    expect((calls[0]?.response as { text: string }).text.length).toBeGreaterThan(0);
+
+    const gate = trace.events.find((e) => e.type === 'gate' && e.name === 'validate');
+    expect(gate?.ok).toBe(true);
+    const done = trace.events.at(-1) as { bytes?: number; sha256?: string };
+    expect(done.bytes).toBeGreaterThan(0);
+    expect(done.sha256).toMatch(/^[a-f0-9]{64}$/);
+  });
+
   it('triggers repair loop when initial code fails validation and repairs it', async () => {
     let callCount = 0;
     const buggyProvider = new MockAiProvider({
