@@ -36,6 +36,7 @@ Severity guide: critical = the game is broken or unplayable (throw, freeze, inpu
 export async function reviewGame(input: {
   code: string;
   spec: GameSpec;
+  creatorBrief?: string;
   design?: GameDesign;
   smoke?: SmokeSummary | null;
   provider: AiProvider;
@@ -85,6 +86,8 @@ export async function reviewGame(input: {
 
   const user = [
     engineNote,
+    input.creatorBrief ? `Creator brief (explicit requirements override the house style): ${input.creatorBrief}` : '',
+    'Compare the implemented player actions and goals with the brief. A generic template substituting a different core game is a critical issue. Do not infer missing functionality from appearance alone.',
     `Concept: ${spec.concept}`,
     `Mechanics: ${spec.coreMechanic}`,
     `Controls: ${spec.controls}`,
@@ -109,21 +112,28 @@ export async function reviewGame(input: {
     });
     const cleaned = raw.replace(/```json/gi, '').replace(/```/g, '').trim();
     const parsed = JSON.parse(cleaned) as Partial<ReviewReport>;
+    if (!Array.isArray(parsed?.issues)) {
+      throw new Error('Reviewer returned an invalid verdict');
+    }
 
-    const rawIssues: unknown[] = Array.isArray(parsed.issues) ? (parsed.issues as unknown[]) : [];
+    let malformed = parsed.verdict !== 'ship' && parsed.verdict !== 'revise';
+    const rawIssues: unknown[] = parsed.issues;
     const issues: ReviewIssue[] = rawIssues
-      .map((rawIssue) => {
-        const item = rawIssue as { severity?: unknown; issue?: unknown; fix?: unknown };
-        if (typeof item?.issue !== 'string') return null;
-        const candidate = String(item.severity);
-        const severity: ReviewIssue['severity'] =
-          candidate === 'critical' || candidate === 'major' || candidate === 'minor' ? candidate : 'minor';
-        return { severity, issue: item.issue, fix: typeof item.fix === 'string' ? item.fix : '' };
+      .flatMap((rawIssue): ReviewIssue[] => {
+        const item = rawIssue as { severity?: unknown; issue?: unknown; fix?: unknown } | null;
+        const severity = item?.severity;
+        if (typeof item?.issue !== 'string' || !item.issue.trim() ||
+          (severity !== 'critical' && severity !== 'major' && severity !== 'minor')) {
+          malformed = true;
+          return [];
+        }
+        return [{ severity, issue: item.issue, fix: typeof item.fix === 'string' ? item.fix : '' }];
       })
-      .filter((issue): issue is ReviewIssue => issue !== null)
+      .sort((a, b) => Number(b.severity === 'critical') - Number(a.severity === 'critical'))
       .slice(0, 12);
 
     return {
+      ...(malformed ? { available: false } : {}),
       verdict: parsed.verdict === 'revise' || issues.some((i) => i.severity === 'critical') ? 'revise' : 'ship',
       issues,
       summary: String(parsed.summary ?? ''),
@@ -131,6 +141,7 @@ export async function reviewGame(input: {
   } catch (err) {
     // A failed review must not fail the generation.
     return {
+      available: false,
       verdict: 'ship',
       issues: [],
       summary: `review unavailable: ${err instanceof Error ? err.message : String(err)}`,

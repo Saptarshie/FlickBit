@@ -17,6 +17,7 @@ export type ReviewIssue = {
 };
 
 export type ReviewReport = {
+  available?: false;
   verdict: 'ship' | 'revise';
   issues: ReviewIssue[];
   summary: string;
@@ -59,6 +60,9 @@ export type GameSpec = {
   runtime?: string;
   /** One line from the planner explaining the choice (shown in the studio). */
   runtimeReason?: string;
+  /** Procedural art/audio when explicitly required by the creator. */
+  assetMode?: 'procedural' | 'catalogue';
+  buildScope?: 'small' | 'standard';
   concept: string;
   genre: string;
   templateId: string;
@@ -134,6 +138,9 @@ export type GenerationOptions = {
   prompt: string;
   /** Records every stage, model call and gate verdict for this build. */
   trace?: import('./trace').Trace;
+  /** Overall generation deadline, independent of transport idle timeouts. */
+  timeBudgetMs?: number;
+  signal?: AbortSignal;
   templateId?: string;
   /** Existing artifact to edit (follow-up turn or remix). */
   baseCode?: string;
@@ -147,17 +154,17 @@ export type GenerationOptions = {
   onProgress?: ProgressCallback;
   maxRepairs?: number;
   /** Runtime gate owned by the caller (the app injects Playwright). */
-  smoke?: (html: string) => Promise<SmokeSummary>;
+  smoke?: (html: string, signal: AbortSignal) => Promise<SmokeSummary>;
   /**
    * Playtest gate owned by the caller: send real input envelopes and check the
    * game responds, scores and can be restarted. Runs after `smoke`.
    */
-  playtest?: (html: string) => Promise<PlaytestSummary>;
+  playtest?: (html: string, signal: AbortSignal) => Promise<PlaytestSummary>;
   /**
    * Screenshot provider owned by the caller: captures the opening, mid-run and
    * end frames as PNG data URLs for the visual reviewer.
    */
-  capture?: (html: string) => Promise<{
+  capture?: (html: string, signal: AbortSignal) => Promise<{
     start: string | null;
     play: string | null;
     over: string | null;
@@ -188,6 +195,7 @@ export interface AiProvider {
       effort?: 'low' | 'medium' | 'high';
       /** Reported when the gateway tells us what the call cost. */
       onUsage?: (usage: { prompt: number; completion: number }) => void;
+      stage?: string;
     },
   ): Promise<string>;
 }

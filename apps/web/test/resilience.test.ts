@@ -3,6 +3,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { vector } from '@electric-sql/pglite-pgvector';
 import { drizzle } from 'drizzle-orm/pglite';
 import { migrate } from 'drizzle-orm/pglite/migrator';
+import { eq } from 'drizzle-orm';
 import { fileURLToPath } from 'node:url';
 import { NextRequest } from 'next/server';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
@@ -121,6 +122,48 @@ describe('resilience: stale sessions, failed publishes, error text', () => {
 
     // The marker is gone: a second retry cannot double-publish.
     expect(await readPendingBuild(sha)).toBeNull();
+  });
+
+  it('keeps identical artifacts from two failed jobs in separate pending records', async () => {
+    const { savePendingBuild, readPendingBuild } = await import('../src/lib/pending-builds');
+    const sha = 'd'.repeat(64);
+    const first = '11111111-1111-4111-8111-111111111111';
+    const second = '22222222-2222-4222-8222-222222222222';
+    const save = (jobId: string, title: string) => savePendingBuild(
+      { sha256: sha, bytes: 10, metadata: { title, description: 'D', tags: [] } },
+      { creatorId: OWNER, jobId },
+    );
+    await save(first, 'First chat');
+    await save(second, 'Second chat');
+    expect(await readPendingBuild(sha, first)).toMatchObject({ jobId: first, metadata: { title: 'First chat' } });
+    expect(await readPendingBuild(sha, second)).toMatchObject({ jobId: second, metadata: { title: 'Second chat' } });
+    expect(await readPendingBuild(sha)).toBeNull();
+  });
+
+  it('rolls back the game version when saving the successful job cannot complete', async () => {
+    const { publishArtifact } = await import('../src/lib/publish');
+    const title = 'Do not leave a published orphan';
+    const [thread] = await db.insert(schema.studioThreads).values({ userId: OWNER, title }).returning();
+    await expect(publishArtifact(db, { creatorId: OWNER, sha256: 'e'.repeat(64), bytes: 10,
+      metadata: { title, description: 'D', tags: [] }, threadId: thread.id,
+      delivery: { jobId: '11111111-1111-4111-8111-111111111111', reply: 'Ready' },
+    })).rejects.toThrow();
+    expect((await db.select().from(schema.games)).some((game: typeof schema.games.$inferSelect) => game.title === title)).toBe(false);
+  });
+
+  it('does not duplicate the assistant reply when the same delivery is retried', async () => {
+    const { publishArtifact } = await import('../src/lib/publish');
+    const title = 'One reply';
+    const [thread] = await db.insert(schema.studioThreads).values({ userId: OWNER, title }).returning();
+    const [job] = await db.insert(schema.generationJobs).values({ userId: OWNER, threadId: thread.id,
+      kind: 'create', prompt: title, status: 'failed' }).returning();
+    const input = { creatorId: OWNER, sha256: 'f'.repeat(64), bytes: 10, threadId: thread.id,
+      metadata: { title, description: 'D', tags: [] }, delivery: { jobId: job.id, reply: 'Ready' } };
+    const result = await publishArtifact(db, input);
+    expect(await publishArtifact(db, input)).toMatchObject({ versionId: result.versionId, reused: true });
+    expect(await publishArtifact(db, { ...input, gameId: result.gameId })).toMatchObject({ versionId: result.versionId, reused: true });
+    const messages = await db.select({ id: schema.chatMessages.id }).from(schema.chatMessages).where(eq(schema.chatMessages.threadId, thread.id));
+    expect(messages).toHaveLength(1);
   });
 
   it('publishArtifact is idempotent for the same artifact', async () => {

@@ -258,6 +258,8 @@ export async function generateLudraGame(
  * scene — so the fix is another scene, not a rewritten HTML file. This is the difference
  * between a gate that improves the game and a gate that replaces it with a stranger's code.
  */
+export class LudraRepairError extends Error {}
+
 export async function repairLudraGame(
   game: LudraGame,
   defects: string[],
@@ -290,16 +292,18 @@ export async function repairLudraGame(
           attempts: attempt,
         };
       }
+      if (attempt >= maxRepairs) throw new LudraRepairError(`Ludra repair failed: ${check.diagnostics.map((d) => d.message).join('; ').slice(0, 480)}`);
       raw = await provider.generateText(ludraRepairPrompt(parsed.game, check.diagnostics), {
         systemPrompt: LUDRA_SYSTEM_PROMPT,
         temperature: 0.2,
       });
     } else {
+      if (attempt >= maxRepairs) throw new LudraRepairError(`Ludra repair failed: ${parsed.error}`);
       raw = await provider.generateText(
-        `Your previous reply could not be used: ${parsed.error}. Reply with ONE JSON object only.`,
+        `${issues}\n\nYour previous reply could not be used: ${parsed.error}. Reply with ONE JSON object only.`,
         { systemPrompt: LUDRA_SYSTEM_PROMPT, temperature: 0.2 },
       );
     }
-    if (attempt >= maxRepairs) throw new Error(`Ludra repair failed after ${attempt} attempt(s): ${defects.join('; ').slice(0, 200)}`);
+
   }
 }

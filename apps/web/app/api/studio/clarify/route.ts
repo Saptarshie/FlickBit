@@ -9,46 +9,70 @@
  * model is down or answers nonsense, the caller is told the brief is ready.
  */
 import { NextResponse } from 'next/server';
+import { z } from 'zod';
+import { MAX_PROMPT_LENGTH } from '@/lib/generation-quota';
 import { checkBrief, providerForModel } from '@playloop/ai';
-import { auth } from '../../../../auth';
+import { enforceRateLimit, requireUser, wrap } from '@/lib/api-helpers';
+import { getDb } from '@/lib/db';
+import { appendStudioTurn, recentCreatorTurns, resolveThread } from '@/lib/studio-threads';
 import { defaultModelId, resolveStudioModel, resolveThinking } from '@/lib/studio-models';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: Request) {
-  const session = await auth();
-  if (!session?.user) {
-    return NextResponse.json({ error: { code: 'unauthorized', message: 'Sign in to create.' } }, { status: 401 });
-  }
+  return handleClarification(req, undefined as never);
+}
 
-  let body: { prompt?: unknown; model?: unknown; thinking?: unknown } = {};
+const handleClarification = wrap(async (req) => {
+  const userId = await requireUser(req);
+  let raw: unknown;
   try {
-    body = await req.json();
+    raw = await req.json();
   } catch {
     return NextResponse.json({ error: { code: 'bad_request', message: 'Expected JSON.' } }, { status: 400 });
   }
-
-  const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
-  if (prompt.length === 0) {
-    return NextResponse.json({ ready: true, questions: [] });
+  const parsed = z.object({
+    prompt: z.string().trim().min(1).max(MAX_PROMPT_LENGTH),
+    threadId: z.uuid().optional(),
+    earlierBrief: z.string().trim().max(MAX_PROMPT_LENGTH).optional(),
+    model: z.string().max(120).optional(),
+    thinking: z.string().max(16).optional(),
+  }).safeParse(raw);
+  if (!parsed.success) {
+    return NextResponse.json({ error: { code: 'validation_error', message: 'Invalid Studio brief or settings.' } }, { status: 400 });
   }
-
+  const body = parsed.data;
+  enforceRateLimit(userId, 'studio-clarify', 30, 60_000, 'brief checks');
+  const db = getDb();
+  const thread = await resolveThread(db, { userId, threadId: body.threadId, prompt: body.prompt });
+  if (!thread) return NextResponse.json({ error: { code: 'not_found', message: 'Chat not found.' } }, { status: 404 });
+  const history = body.earlierBrief ? [body.earlierBrief] : await recentCreatorTurns(db, thread.id);
+  if (!await appendStudioTurn(db, userId, thread.id, { role: 'user', content: body.prompt })) {
+    return NextResponse.json({ error: { code: 'not_found', message: 'Chat not found.' } }, { status: 404 });
+  }
   const requested = typeof body.model === 'string' ? body.model : defaultModelId();
   const model = resolveStudioModel(requested) ?? resolveStudioModel(defaultModelId());
   const provider = model ? providerForModel(model.id) : null;
   if (!provider) {
     // No model configured: the studio still has to work, so it proceeds.
-    return NextResponse.json({ ready: true, questions: [] });
+    return NextResponse.json({ ready: true, questions: [], threadId: thread.id });
   }
 
   const effort = resolveThinking(typeof body.thinking === 'string' ? body.thinking : null);
   // The front desk is one short completion: the cheapest level is the right default here
   // unless the creator picked something else.
-  const tuned = effort === 'default' ? provider : {
+  const signal = AbortSignal.any([req.signal, AbortSignal.timeout(20_000)]);
+  const tuned = {
     generateText: (text: string, options: Parameters<typeof provider.generateText>[1] = {}) =>
-      provider.generateText(text, { ...options, effort }),
+      provider.generateText(text, { ...options, signal, ...(effort === 'default' ? {} : { effort }) }),
   };
-  const check = await checkBrief(prompt, tuned);
-  return NextResponse.json(check);
-}
+  const check = await checkBrief(body.prompt, tuned, history);
+  if (check.questions.length) {
+    await appendStudioTurn(db, userId, thread.id, {
+      role: 'assistant', content: 'Before I build: ' + check.questions.map((question) => question.question).join(' '),
+      details: { prompt: body.prompt, earlierBrief: body.earlierBrief, questions: check.questions },
+    });
+  }
+  return NextResponse.json({ ...check, threadId: thread.id });
+});

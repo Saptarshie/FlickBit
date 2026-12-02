@@ -1,7 +1,8 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull, ne, sql } from 'drizzle-orm';
 import * as schema from '@playloop/db';
 import { embedText, toVectorLiteral } from '@playloop/ai';
 import type { getDb } from '@/lib/db';
+import { ownedThread } from '@/lib/studio-threads';
 
 type Db = ReturnType<typeof getDb>;
 
@@ -15,12 +16,15 @@ export type PublishInput = {
   spec?: unknown;
   /** Existing game for a follow-up turn; omitted for a new game. */
   gameId?: string | null;
+  threadId?: string | null;
+  delivery?: { jobId: string; reply: string };
   /** Explicit version number; computed from the game when omitted. */
   versionNo?: number;
   forkedFromId?: string | null;
 };
 
 export type PublishResult = { gameId: string; versionId: string; versionNo: number; reused: boolean };
+export class PublishTargetGone extends Error {}
 
 /**
  * Store a finished build: game row, version row, embedding.
@@ -34,32 +38,58 @@ export type PublishResult = { gameId: string; versionId: string; versionNo: numb
  */
 export async function publishArtifact(db: Db, input: PublishInput): Promise<PublishResult> {
   const { creatorId, sha256, bytes, metadata, spec, manifest = {} } = input;
-  let gameId = input.gameId ?? null;
-  let versionNo = input.versionNo ?? 1;
-
-  if (gameId) {
-    const existing = await db
-      .select({ id: schema.gameVersions.id, versionNo: schema.gameVersions.versionNo })
-      .from(schema.gameVersions)
-      .where(and(eq(schema.gameVersions.gameId, gameId), eq(schema.gameVersions.artifactSha256, sha256)))
-      .limit(1);
-    if (existing[0]) {
-      return { gameId, versionId: existing[0].id, versionNo: existing[0].versionNo, reused: true };
-    }
-    const [latest] = await db
-      .select({ versionNo: schema.gameVersions.versionNo })
-      .from(schema.gameVersions)
-      .where(eq(schema.gameVersions.gameId, gameId))
-      .orderBy(sql`${schema.gameVersions.versionNo} desc`)
-      .limit(1);
-    if (input.versionNo === undefined) versionNo = (latest?.versionNo ?? 0) + 1;
-  }
 
   // One transaction: a game row must never exist without its version, or it
   // passes every candidate query and is then dropped by the hydration join
   // (the feed silently loses the card).
   const written = await db.transaction(async (tx: Db) => {
-    let targetGameId = gameId;
+    let targetGameId = input.gameId ?? null;
+    let versionNo = input.versionNo ?? 1;
+    const threadId = input.threadId;
+    const { delivery } = input;
+    if (targetGameId) {
+      const [current] = await tx.select({ id: schema.games.id }).from(schema.games)
+        .where(and(eq(schema.games.id, targetGameId), eq(schema.games.creatorId, creatorId), isNull(schema.games.deletedAt))).for('update').limit(1);
+      if (!current) throw new PublishTargetGone('This game is no longer available to edit.');
+    }
+    if (threadId) {
+      const [thread] = await tx.select({ gameId: schema.studioThreads.gameId }).from(schema.studioThreads)
+        .where(ownedThread(creatorId, threadId)).for('update').limit(1);
+      if (thread?.gameId && delivery) {
+        // Concurrent retries may both have read the pending marker. The locked
+        // thread serializes the receipt, including a first build with no gameId.
+        const [completed] = await tx.select({ gameId: schema.gameVersions.gameId, versionId: schema.gameVersions.id,
+          versionNo: schema.gameVersions.versionNo }).from(schema.generationJobs)
+          .innerJoin(schema.gameVersions, eq(schema.gameVersions.id, schema.generationJobs.resultVersionId))
+          .where(and(eq(schema.generationJobs.id, delivery.jobId), eq(schema.generationJobs.threadId, threadId),
+            eq(schema.generationJobs.userId, creatorId), eq(schema.generationJobs.status, 'succeeded'),
+            eq(schema.gameVersions.gameId, thread.gameId), eq(schema.gameVersions.artifactSha256, sha256))).limit(1);
+        if (completed) return { ...completed, reused: true };
+      }
+      if (!thread || thread.gameId !== targetGameId) throw new PublishTargetGone('This chat or its game changed while building. Reopen the chat and try again.');
+    }
+    async function recordDelivery(result: PublishResult): Promise<PublishResult> {
+      if (!delivery) return result;
+      if (!threadId) throw new Error('A saved build must belong to a chat');
+      const [job] = await tx.update(schema.generationJobs).set({ status: 'succeeded', stage: 'done', error: null,
+        gameId: result.gameId, resultVersionId: result.versionId, finishedAt: new Date() })
+        .where(and(eq(schema.generationJobs.id, delivery.jobId), eq(schema.generationJobs.userId, creatorId),
+          eq(schema.generationJobs.threadId, threadId), ne(schema.generationJobs.status, 'succeeded')))
+        .returning({ id: schema.generationJobs.id });
+      if (!job) throw new PublishTargetGone('The saved build is no longer available.');
+      await tx.insert(schema.chatMessages).values({ threadId, userId: creatorId, gameId: result.gameId,
+        versionId: result.versionId, role: 'assistant', content: delivery.reply });
+      return result;
+    }
+
+    if (targetGameId) {
+      const [existing] = await tx.select({ id: schema.gameVersions.id, versionNo: schema.gameVersions.versionNo }).from(schema.gameVersions)
+        .where(and(eq(schema.gameVersions.gameId, targetGameId), eq(schema.gameVersions.artifactSha256, sha256))).limit(1);
+      if (existing) return recordDelivery({ gameId: targetGameId, versionId: existing.id, versionNo: existing.versionNo, reused: true });
+      const [latest] = await tx.select({ versionNo: schema.gameVersions.versionNo }).from(schema.gameVersions)
+        .where(eq(schema.gameVersions.gameId, targetGameId)).orderBy(desc(schema.gameVersions.versionNo)).limit(1);
+      if (input.versionNo === undefined) versionNo = (latest?.versionNo ?? 0) + 1;
+    }
 
     if (!targetGameId) {
       const [created] = await tx
@@ -100,9 +130,12 @@ export async function publishArtifact(db: Db, input: PublishInput): Promise<Publ
       .returning({ id: schema.gameVersions.id });
 
     await tx.update(schema.games).set({ publishedVersionId: version!.id }).where(eq(schema.games.id, targetGameId));
+    if (threadId) await tx.update(schema.studioThreads).set({ gameId: targetGameId, title: metadata.title, updatedAt: new Date() })
+      .where(ownedThread(creatorId, threadId));
 
-    return { gameId: targetGameId!, versionId: version!.id, versionNo };
+    return recordDelivery({ gameId: targetGameId!, versionId: version!.id, versionNo, reused: false });
   });
+  if (written.reused) return written;
 
   // Embeddings are best-effort: the game is already playable without them.
   try {
@@ -119,5 +152,5 @@ export async function publishArtifact(db: Db, input: PublishInput): Promise<Publ
     console.warn('[publish] embedding skipped:', err instanceof Error ? err.message : err);
   }
 
-  return { ...written, reused: false };
+  return written;
 }

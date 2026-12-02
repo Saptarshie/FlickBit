@@ -1,0 +1,28 @@
+import type { AiProvider, GenerationOptions } from './types';
+
+export const DEFAULT_BUILD_BUDGET_MS = 360_000;
+
+export function withSignal<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) { reject(signal.reason); return; }
+    const abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    Promise.resolve().then(run).then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
+}
+
+export function buildBudget(options: GenerationOptions, provider: AiProvider, stage: () => string) {
+  const deadline = new AbortController();
+  const ms = options.timeBudgetMs ?? DEFAULT_BUILD_BUDGET_MS;
+  const timer = setTimeout(() => deadline.abort(new Error(`Build time budget exceeded (${Math.ceil(ms / 1000)}s) during ${stage()}. Try again or reduce the scope.`)), ms);
+  const signal = options.signal ? AbortSignal.any([deadline.signal, options.signal]) : deadline.signal;
+  const boundedProvider: AiProvider = {
+    generateText(prompt, opts) {
+      const currentStage = stage();
+      const limit = currentStage === 'generating' ? 170_000 : currentStage === 'repairing' ? 70_000 : 45_000;
+      const callSignal = AbortSignal.any([signal, AbortSignal.timeout(limit), ...(opts?.signal ? [opts.signal] : [])]);
+      return withSignal(callSignal, () => provider.generateText(prompt, { ...opts, stage: currentStage, signal: callSignal }));
+    },
+  };
+  return { signal, provider: boundedProvider, dispose: () => clearTimeout(timer) };
+}

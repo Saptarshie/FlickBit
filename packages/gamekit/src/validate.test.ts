@@ -26,6 +26,20 @@ function withManifest(body: string, manifestJson: string = MANIFEST_JSON): strin
   ].join('\n');
 }
 
+describe('manifest asset diagnostics', () => {
+  it('identifies the invalid entry and lists GLB alongside other supported formats', () => {
+    const json = JSON.stringify({ ...JSON.parse(MANIFEST_JSON), assets: [
+      { id: 'model', file: '0123456789abcdef.glb' }, { id: 'signal', file: 'light.png' },
+    ] });
+    expect(validateGame(withManifest('', json)).errors.join('; ')).toMatch(/assets\[1\]\.file.*glb/);
+  });
+
+  it('requires a real asset id instead of coercing undefined', () => {
+    const json = JSON.stringify({ ...JSON.parse(MANIFEST_JSON), assets: [{ file: '0123456789abcdef.png' }] });
+    expect(validateGame(withManifest('', json)).errors.join('; ')).toContain('assets[0].id');
+  });
+});
+
 function pseudoRandomBase64(length: number): string {
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   let seed = 42;

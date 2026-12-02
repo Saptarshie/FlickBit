@@ -222,13 +222,12 @@ function parseManifestRaw(raw: string): { manifest: Manifest | null; error: stri
     if (!Array.isArray(rec['assets'])) {
       problems.push('"assets" must be an array');
     } else {
-      for (const asset of rec['assets']) {
-        const file = (asset as { file?: unknown })?.file;
+      for (const [i, asset] of rec['assets'].entries()) {
+        const entry = asset as { file?: unknown; id?: unknown } | null;
+        if (!isNonEmptyString(entry?.id)) problems.push(`assets[${i}].id must be a non-empty string`);
+        const file = entry?.file;
         if (typeof file !== 'string' || !/^[0-9a-f]{16}\.(webp|png|ogg|mp3|glb)$/.test(file)) {
-          // A URL here would be an unchecked network dependency inside a frame
-          // with connect-src 'none'; only our own content-addressed names pass.
-          problems.push('each asset needs { id, file } where file matches <sha16>.(webp|png|ogg|mp3)');
-          break;
+          problems.push(`assets[${i}].file must be a catalogue filename: <sha16>.(webp|png|ogg|mp3|glb); omit the entry if unused`);
         }
       }
     }

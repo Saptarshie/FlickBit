@@ -1,5 +1,5 @@
 import { playOriginFor } from '@/lib/play-origin';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import * as schema from '@playloop/db';
 import { getDb } from '../../../../src/lib/db';
@@ -7,6 +7,7 @@ import { auth } from '../../../../auth';
 import {
   jsonError,
   jsonOk,
+  enforceRateLimit,
   parseValue,
   requireUser,
   wrap,
@@ -155,8 +156,9 @@ export const PATCH = wrap<{ id: string }>(async (req, ctx) => {
   const [updated] = await db
     .update(schema.games)
     .set(updates)
-    .where(eq(schema.games.id, gameId))
+    .where(and(eq(schema.games.id, gameId), eq(schema.games.creatorId, userId), isNull(schema.games.deletedAt)))
     .returning();
+  if (!updated) return jsonError('not_found', 'Game not found', 404);
 
   return jsonOk({
     id: updated!.id,
@@ -166,4 +168,22 @@ export const PATCH = wrap<{ id: string }>(async (req, ctx) => {
     status: updated!.status,
     publishedAt: updated!.publishedAt,
   });
+});
+
+/** Remove the post without erasing the owner's Studio conversation or shared blobs. */
+export const DELETE = wrap<{ id: string }>(async (req, ctx) => {
+  const userId = await requireUser(req);
+  const { id } = parseValue(await ctx.params, paramsSchema);
+  enforceRateLimit(userId, 'delete-game', 30, 60_000, 'game deletions');
+  const db = getDb();
+  const removed = await db.transaction(async (tx: typeof db) => {
+    // Lock in the same order as publication and thread creation: game, then thread.
+    const [game] = await tx.update(schema.games).set({ status: 'removed', deletedAt: new Date(), updatedAt: new Date() })
+      .where(and(eq(schema.games.id, id), eq(schema.games.creatorId, userId), isNull(schema.games.deletedAt)))
+      .returning({ id: schema.games.id });
+    if (game) await tx.update(schema.studioThreads).set({ gameId: null, updatedAt: new Date() })
+      .where(and(eq(schema.studioThreads.gameId, id), eq(schema.studioThreads.userId, userId)));
+    return game;
+  });
+  return removed ? jsonOk(removed) : jsonError('not_found', 'Game not found', 404);
 });

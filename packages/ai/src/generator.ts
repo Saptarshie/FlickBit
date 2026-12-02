@@ -152,11 +152,12 @@ export async function generateCode(
   provider: AiProvider,
   options: GenerateOptions = {},
 ): Promise<string> {
-  const assetBlock =
-    options.assetCatalogue && options.assetCatalogue.length > 0
+  const assetBlock = spec.assetMode === 'procedural'
+    ? 'Do not load catalogue assets. Draw the art in code, synthesize audio, and omit the manifest assets field.'
+    : options.assetCatalogue && options.assetCatalogue.length > 0
       ? [
           'ASSETS — the platform already serves these at /a/, same origin as the frame.',
-          'Use them instead of drawing a shape the player has to guess at. Do not invent paths.',
+          'Use only those that serve the brief; procedural assets are fine. Do not invent paths.',
           ...options.assetCatalogue
             .slice(0, 24)
             .map(
@@ -232,16 +233,19 @@ export async function generateCode(
     return normalizeDocument(extractHtmlArtifact(response));
   }
 
-  const template = templates().find((t) => t.id === spec.templateId) || templates()[0];
+  const template = templates().find((t) => t.id === spec.templateId);
   const promptWithSpec = [
     'Create a complete mobile-first HTML5 game based on this specification:',
     '',
+    `Creator’s original brief (explicit requirements take precedence): ${userPrompt}`,
     `Concept: ${spec.concept}`,
     `Archetype: ${spec.templateId}`,
     `Mechanics: ${spec.coreMechanic}`,
     `Controls: ${spec.controls}`,
     `Palette: ${spec.palette.join(', ')}`,
     `Loss condition: ${spec.loseCondition}`,
+    spec.winCondition ? `Win condition: ${spec.winCondition}` : '',
+    spec.audioNotes ? `Audio: ${spec.audioNotes}` : '',
     historyBlock,
     feedbackBlock,
     assetBlock,
@@ -255,7 +259,7 @@ export async function generateCode(
     options.imageDataUrl ? 'A concept image is attached: match its palette, mood and subject.' : '',
     // The archetype source is a crutch: with an art-direction brief it mostly
     // tempts the model to clone the toy template, and it costs ~4 KB of prompt.
-    options.design ? '' : `Reference archetype code (structure only, do not copy its simplicity):${NL}${template?.code || ''}`,
+    options.design || !template ? '' : `Reference archetype code (structure only, do not copy its simplicity):${NL}${template.code}`,
   ]
     .filter(Boolean)
     .join(NL);

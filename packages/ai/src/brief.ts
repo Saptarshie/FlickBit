@@ -24,8 +24,10 @@ export type BriefCheck = {
 
 const SYSTEM = `You are the front desk of a game studio that builds small, vertical, mobile games.
 
-A creator sends one line. Decide whether it is enough to build from, and if it is not, ask
-the smallest number of questions that would make it enough.
+A creator sends a message, optionally with earlier messages from the same Studio session.
+Use that context to resolve references to the earlier brief, including a build that failed.
+If the creator is continuing or correcting a previous request, preserve its explicit requirements
+in your readback. Ask only when the combined context is insufficient.
 
 Reply with JSON only:
 {"ready": boolean, "readback": string, "questions": [{"id": string, "question": string, "options": string[]}]}
@@ -80,11 +82,11 @@ export function parseBriefCheck(text: string): BriefCheck | null {
  * answers nonsense, we let the build proceed rather than trapping the creator behind a
  * question that cannot be answered.
  */
-export async function checkBrief(prompt: string, provider: AiProvider): Promise<BriefCheck> {
-  const trimmed = prompt.trim();
+export async function checkBrief(prompt: string, provider: AiProvider, history: string[] = []): Promise<BriefCheck> {
+  const context = history.length ? `Earlier creator messages (oldest first): ${JSON.stringify(history)}\n\n` : '';
   try {
     const raw = await provider.generateText(
-      `Creator's line: "${trimmed}"\n\nDecide. Reply with the JSON object only.`,
+      `${context}Latest creator message: ${JSON.stringify(prompt.trim())}\n\nDecide. Reply with the JSON object only.`,
       { systemPrompt: SYSTEM, temperature: 0.2 },
     );
     const parsed = parseBriefCheck(raw);

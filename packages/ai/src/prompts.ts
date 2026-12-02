@@ -24,8 +24,12 @@ Respond ONLY with a valid JSON object matching this schema:
   "loseCondition": "How the player loses/dies",
   "audioNotes": "WebAudio sound effect notes",
   "runtime": "phaser4 | micro | ludra | babylon",
-  "runtimeReason": "One sentence: why that engine"
+  "runtimeReason": "One sentence: why that engine",
+  "assetMode": "procedural | catalogue",
+  "buildScope": "small | standard"
 }
+
+Explicit build constraints override the defaults. When the brief requires plain Canvas or no libraries, choose micro even if the game is complex. Use assetMode procedural when the creator requires generated art/audio or no external assets; otherwise catalogue means optional use. Preserve the requested mechanic, not a template’s default mechanic. Mark buildScope as small only for a clearly specified one-screen game with one core mechanic and no separate art direction needed; use standard otherwise.
 
 RUNTIME CHOICE — this is a real decision, make it deliberately:
 - "phaser4" is the DEFAULT. Phaser is already loaded in every card that asks for
@@ -198,7 +202,7 @@ Ensure strict compliance:
 - No external scripts, styles, or media URLs (the host's /a/ catalogue is the one exception).
 - No fetch, XHR, WebSocket, localStorage, cookies, alert, or window.open.
 - Include window.PlayLoop.ready() on startup. The global is PlayLoop (capital P and L); window.playloop, sendScore and sendGameOver do not exist.
-- Output ONLY the fixed complete HTML document.`;
+- Follow the requested repair output format exactly.`;
 
 export const METADATA_SYSTEM_PROMPT = `Generate concise metadata for the provided HTML5 game.
 Respond ONLY with a JSON object:

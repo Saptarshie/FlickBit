@@ -4,9 +4,11 @@ import {
   extractJsonObject,
   generateLudraGame,
   parseLudraGame,
+  repairLudraGame,
   type LudraGame,
 } from './ludra';
 import type { AiProvider, GameSpec } from './types';
+import { runGenerationPipeline } from './pipeline';
 
 const SCENE = {
   name: 'hop',
@@ -133,6 +135,25 @@ describe('checkLudraGame: the engine has the final word', () => {
     const check = checkLudraGame({ ...GOOD, scene: { ...SCENE, fonts: { pixel: 'google' } } });
     expect(check.ok).toBe(false);
     expect(check.diagnostics.some((d) => d.code === 'L_REMOTE_FONT')).toBe(true);
+  });
+});
+
+describe('Ludra repair limits', () => {
+  it('does not spend a second call after one failed repair exhausts the budget', async () => {
+    const provider = providerReturning('not json', JSON.stringify(GOOD));
+    await expect(repairLudraGame(GOOD, ['Input failed'], provider, { maxRepairs: 1 })).rejects.toThrow(/Ludra repair failed/);
+    expect(provider.calls).toHaveLength(1);
+  });
+
+  it('uses the next outer repair slot when a candidate is malformed', async () => {
+    const improved = { ...GOOD, manifest: { ...GOOD.manifest, title: 'Hop fixed' } };
+    const provider = providerReturning(JSON.stringify(GOOD), 'not json', JSON.stringify(improved));
+    const result = await runGenerationPipeline({ prompt: 'Improve Hop', spec: { ...SPEC, runtime: 'ludra' }, skipDesign: true,
+      skipReview: true, maxRepairs: 2, smoke: async (html) => ({ pass: html.includes('Hop fixed'), fps: 60,
+        blankScreen: false, interactive: true, consoleErrors: [], uncaught: [] }),
+    }, provider);
+    expect(result.metadata.title).toBe('Hop fixed');
+    expect(provider.calls).toHaveLength(3);
   });
 });
 

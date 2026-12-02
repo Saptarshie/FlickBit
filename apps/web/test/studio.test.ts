@@ -159,6 +159,106 @@ describe('POST /api/studio/generate', () => {
     expect(body.data.versions[0].artifactUrl).toContain('/v/');
   });
 
+  it('saves a private brief before a game exists and reopens it from the history list', async () => {
+    const { POST } = await import('../app/api/studio/clarify/route');
+    const thread = await import('../app/api/studio/thread/route');
+    const brief = 'Keep a private traffic game brief';
+    const response = await POST(new NextRequest('http://localhost:3000/api/studio/clarify', {
+      method: 'POST', body: JSON.stringify({ prompt: brief }),
+    }));
+    expect(response.status).toBe(200);
+    const { threadId } = await response.json();
+    expect(threadId).toEqual(expect.any(String));
+    const base = 'http://localhost:3000/api/studio/thread';
+    const list = await thread.GET(new NextRequest(base), undefined as never);
+    expect((await list.json()).data.threads).toContainEqual(expect.objectContaining({ id: threadId, gameId: null }));
+    const saved = await thread.GET(new NextRequest(`${base}?threadId=${threadId}`), undefined as never);
+    expect((await saved.json()).data.messages).toContainEqual(expect.objectContaining({ role: 'user', content: brief }));
+  });
+
+  it('retains a canceled first build with a matching on-disk trace and no posted game', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const path = await import('node:path');
+    const { POST } = await import('../app/api/studio/generate/route');
+    const thread = await import('../app/api/studio/thread/route');
+    const controller = new AbortController();
+    const res = await POST(new NextRequest('http://localhost:3000/api/studio/generate', {
+      method: 'POST', signal: controller.signal, body: JSON.stringify({ prompt: 'Canceled first build fixture', thinking: 'medium' }),
+    }));
+    expect(res.status).toBe(200);
+    controller.abort();
+    const stream = await res.text();
+    const { threadId, traceId } = JSON.parse(stream.match(/event: session\ndata: ([^\n]+)/)?.[1] ?? '{}');
+    expect(stream).not.toContain('event: complete');
+    const saved = await thread.GET(new NextRequest(`http://localhost:3000/api/studio/thread?threadId=${threadId}`), undefined as never);
+    expect((await saved.json()).data).toMatchObject({ game: null, lastBuild: {
+      status: 'canceled', traceId, request: { prompt: 'Canceled first build fixture', thinking: 'medium' },
+    } });
+    const dir = process.env.TRACES_DIR ?? path.join(process.cwd(), '.traces');
+    const trace = (await readFile(path.join(dir, `${traceId}.jsonl`), 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+    expect(trace.at(-1)).toMatchObject({ type: 'trace_end', outcome: 'canceled', threadId, jobId: traceId });
+  });
+
+  it('does not repopulate scrubbed job details when a deleted chat has a build in flight', async () => {
+    const { POST } = await import('../app/api/studio/generate/route');
+    const thread = await import('../app/api/studio/thread/route');
+    const controller = new AbortController();
+    const url = 'http://localhost:3000/api/studio';
+    const res = await POST(new NextRequest(`${url}/generate`, { method: 'POST', signal: controller.signal,
+      body: JSON.stringify({ prompt: 'Erase this in-flight request' }) }));
+    const reader = res.body!.getReader();
+    const first = await reader.read();
+    const { threadId, traceId } = JSON.parse(new TextDecoder().decode(first.value).match(/event: session\ndata: ([^\n]+)/)?.[1] ?? '{}');
+    expect((await thread.DELETE(new NextRequest(`${url}/thread?threadId=${threadId}`, { method: 'DELETE' }), undefined as never)).status).toBe(200);
+    controller.abort();
+    while (!(await reader.read()).done) { /* drain the canceled response */ }
+    const [job] = await db.select().from(schema.generationJobs).where(eq(schema.generationJobs.id, traceId));
+    expect(job).toMatchObject({ threadId: null, prompt: '', studioRequest: null, error: null });
+  });
+
+  it('deletes the chat without deleting the post', async () => {
+    const thread = await import('../app/api/studio/thread/route');
+    const api = await import('../app/api/games/[id]/route');
+    const [game] = await db.select({ id: schema.games.id }).from(schema.games)
+      .where(eq(schema.games.creatorId, authState.user!.id)).limit(1);
+    const base = 'http://localhost:3000/api/studio/thread';
+    const old = await thread.GET(new NextRequest(`${base}?gameId=${game.id}`), undefined as never);
+    const { threadId } = (await old.json()).data;
+    expect(threadId).toEqual(expect.any(String));
+    const url = `${base}?threadId=${threadId}`;
+    expect((await thread.DELETE(new NextRequest(url, { method: 'DELETE' }), undefined as never)).status).toBe(200);
+    expect((await thread.GET(new NextRequest(url), undefined as never)).status).toBe(404);
+    expect((await api.GET(new NextRequest(`http://localhost:3000/api/games/${game.id}`), { params: Promise.resolve({ id: game.id }) })).status).toBe(200);
+  });
+
+  it('only lets the owner remove a posted game and keeps its private chat', async () => {
+    const gameApi = await import('../app/api/games/[id]/route');
+    const threadApi = await import('../app/api/studio/thread/route');
+    const owner = authState.user!;
+    const [game] = await db.insert(schema.games).values({ creatorId: owner.id, title: 'Remove this post', status: 'published' }).returning();
+    const [thread] = await db.insert(schema.studioThreads).values({ userId: owner.id, gameId: game.id, title: 'Keep this chat' }).returning();
+    const [other] = await db.insert(schema.users).values({ handle: 'notpostowner', email: 'not_owner@example.test' }).returning();
+    const url = `http://localhost:3000/api/games/${game.id}`;
+    const ctx = { params: Promise.resolve({ id: game.id }) };
+    const remove = () => gameApi.DELETE(new NextRequest(url, { method: 'DELETE' }), ctx);
+    authState.user = { id: other.id };
+    try {
+      expect((await remove()).status).toBe(404);
+    } finally { authState.user = owner; }
+    expect((await remove()).status).toBe(200);
+    expect((await gameApi.GET(new NextRequest(url), ctx)).status).toBe(404);
+    const comments = await import('../app/api/games/[id]/comments/route');
+    const leaderboard = await import('../app/api/games/[id]/leaderboard/route');
+    const score = await import('../app/api/games/[id]/score/route');
+    expect((await comments.GET(new NextRequest(`${url}/comments`), ctx)).status).toBe(404);
+    expect((await leaderboard.GET(new NextRequest(`${url}/leaderboard`), ctx)).status).toBe(404);
+    expect((await score.POST(new NextRequest(`${url}/score`, { method: 'POST', body: JSON.stringify({ score: 1 }) }), ctx)).status).toBe(404);
+    const chat = await threadApi.GET(new NextRequest(`http://localhost:3000/api/studio/thread?threadId=${thread.id}`), undefined as never);
+    expect((await chat.json()).data).toMatchObject({ threadId: thread.id, title: 'Keep this chat', game: null });
+    const [saved] = await db.select().from(schema.studioThreads).where(eq(schema.studioThreads.id, thread.id));
+    expect(saved.gameId).toBeNull();
+  });
+
   it('remix: reads the source artifact and forks the new game from it', { timeout: 120_000 }, async () => {
     const { writeFile, mkdir } = await import('node:fs/promises');
     const path = await import('node:path');

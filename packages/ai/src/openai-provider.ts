@@ -160,10 +160,8 @@ export class OpenAiCompatProvider implements AiProvider {
     const controller = new AbortController();
     // A caller's abort (the studio's Stop, or a browser that went away) ends the request
     // now instead of when the model finishes talking.
-    if (signal) {
-      if (signal.aborted) controller.abort();
-      else signal.addEventListener('abort', () => controller.abort(), { once: true });
-    }
+    const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    requestSignal.throwIfAborted();
     // Idle timeout: a long artifact can stream for many minutes, but a stalled
     // socket should not hang the job. Every chunk re-arms the timer.
     let timer = setTimeout(() => controller.abort(), this.timeoutMs);
@@ -190,7 +188,7 @@ export class OpenAiCompatProvider implements AiProvider {
           // 400, so this is only ever sent when the caller chose a level.
           ...(effort === undefined ? {} : { reasoning_effort: effort }),
         }),
-        signal: controller.signal,
+        signal: requestSignal,
       });
 
       if (!res.ok) {

@@ -1,6 +1,6 @@
 'use client';
 
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import Link from 'next/link';
 import { BottomNav, TopBar } from './AppNav';
@@ -42,6 +42,7 @@ class ProfileError extends Error {
 
 /** Mobile-first creator profile: header, follow CTA, remix-aware game grid. */
 export function ProfileScreen({ handle }: { handle: string }) {
+  const queryClient = useQueryClient();
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['profile', handle],
     queryFn: () => fetchProfile(handle),
@@ -49,8 +50,27 @@ export function ProfileScreen({ handle }: { handle: string }) {
   });
   const [following, setFollowing] = useState<boolean | null>(null);
   const [followBusy, setFollowBusy] = useState(false);
+  const [deletingGame, setDeletingGame] = useState<string | null>(null);
+  const [deletionError, setDeletionError] = useState<string | null>(null);
 
   const isFollowing = following ?? data?.viewer.following ?? false;
+
+  async function removeGame(game: ProfileGame) {
+    if (!data?.viewer.isSelf || deletingGame || !window.confirm(`Delete the post “${game.title}”? Its Studio chat will be kept.`)) return;
+    setDeletingGame(game.id);
+    setDeletionError(null);
+    try {
+      const res = await fetch(`/api/games/${game.id}`, { method: 'DELETE' });
+      if (!res.ok) throw new Error('delete failed');
+      queryClient.setQueryData<ProfileData>(['profile', handle], (prev) => prev ? ({ ...prev,
+        games: prev.games.filter((item) => item.id !== game.id), counts: { ...prev.counts, games: Math.max(0, prev.counts.games - 1) } }) : prev);
+      void queryClient.invalidateQueries({ queryKey: ['profile', handle] });
+      void queryClient.invalidateQueries({ queryKey: ['feed'] });
+      void queryClient.invalidateQueries({ queryKey: ['saved'] });
+    } catch {
+      setDeletionError('Could not delete that game. Try again.');
+    } finally { setDeletingGame(null); }
+  }
 
   const toggleFollow = async () => {
     if (!data || followBusy) return;
@@ -251,12 +271,14 @@ export function ProfileScreen({ handle }: { handle: string }) {
       </header>
 
       {/* Game grid */}
+      {deletionError ? <p role="alert" style={{ padding: '0 16px', color: '#fca5a5' }}>{deletionError}</p> : null}
       <section style={{ padding: '8px 16px', display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 12 }}>
         {data.games.map((game) => (
+          <div key={game.id} style={{ minWidth: 0 }}>
           <Link
-            key={game.id}
             href={`/g/${game.id}`}
             style={{
+              display: 'block',
               background: 'rgba(255,255,255,0.06)',
               borderRadius: 14,
               overflow: 'hidden',
@@ -288,6 +310,13 @@ export function ProfileScreen({ handle }: { handle: string }) {
               </div>
             </div>
           </Link>
+          {data.viewer.isSelf ? (
+            <button type="button" aria-label={`Delete game: ${game.title}`} disabled={deletingGame !== null}
+              onClick={() => void removeGame(game)} className="mt-1 min-h-12 w-full rounded-lg border border-red-900/70 text-xs text-red-300 disabled:opacity-40">
+              {deletingGame === game.id ? 'Deleting…' : 'Delete game'}
+            </button>
+          ) : null}
+          </div>
         ))}
         {data.games.length === 0 ? (
           <div style={{ gridColumn: '1 / -1', textAlign: 'center', padding: '32px 0', opacity: 0.6, fontSize: 14 }}>

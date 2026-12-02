@@ -3,6 +3,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { vector } from '@electric-sql/pglite-pgvector';
 import { drizzle } from 'drizzle-orm/pglite';
 import { migrate } from 'drizzle-orm/pglite/migrator';
+import { readMigrationFiles } from 'drizzle-orm/migrator';
 import { eq, sql } from 'drizzle-orm';
 import { fileURLToPath } from 'node:url';
 import * as schema from './schema';
@@ -17,6 +18,27 @@ beforeAll(async () => {
 }, 60_000);
 
 describe('schema migration', () => {
+  it('backfills legacy messages and a failed first-build brief on upgrade', async () => {
+    const legacy = new PGlite({ extensions: { vector } });
+    try {
+      const migrations = readMigrationFiles({ migrationsFolder });
+      const studio = migrations.at(-1)!;
+      for (const migration of migrations.slice(0, -1)) await legacy.exec(migration.sql.join('\n'));
+      const { rows: [creator] } = await legacy.query<{ id: string }>("insert into users (handle, email) values ('legacy', 'legacy@example.test') returning id");
+      const { rows: [game] } = await legacy.query<{ id: string }>("insert into games (creator_id, title, status) values ($1, 'Old post', 'published') returning id", [creator!.id]);
+      await legacy.query("insert into chat_messages (game_id, user_id, role, content) values ($1, $2, 'user', 'Before migration')", [game!.id, creator!.id]);
+      const { rows: [job] } = await legacy.query<{ id: string }>("insert into generation_jobs (user_id, kind, prompt, status) values ($1, 'create', 'My failed brief', 'failed') returning id", [creator!.id]);
+      await legacy.exec(studio.sql.join('\n'));
+      const upgraded = drizzle(legacy, { schema });
+      expect(await upgraded.select().from(schema.chatMessages).where(eq(schema.chatMessages.threadId, game!.id)))
+        .toMatchObject([{ content: 'Before migration' }]);
+      expect(await upgraded.select().from(schema.chatMessages).where(eq(schema.chatMessages.threadId, job!.id)))
+        .toMatchObject([{ content: 'My failed brief' }]);
+      expect(await upgraded.select().from(schema.generationJobs).where(eq(schema.generationJobs.id, job!.id)))
+        .toMatchObject([{ threadId: job!.id, traceId: null, studioRequest: { prompt: 'My failed brief' } }]);
+    } finally { await legacy.close(); }
+  }, 60_000);
+
   it('creates a user, a game, a version, and links published version', async () => {
     const [u] = await db.insert(schema.users).values({ handle: 'Alice', email: 'a@x.com' }).returning();
     const [g] = await db.insert(schema.games).values({ creatorId: u!.id, title: 'T' }).returning();

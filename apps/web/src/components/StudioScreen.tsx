@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { SHIM_VERSION } from '@playloop/sdk';
 import { artifactSrc } from '@/lib/artifact-url';
 import { STUDIO_MODELS, THINKING_LEVELS, defaultModelId, resolveThinking, type ThinkingLevel } from '@/lib/studio-models';
+import { StudioChatMenu } from './StudioChatMenu';
 
 type Turn = {
   id: string;
@@ -17,6 +18,24 @@ type Turn = {
 };
 
 type Stage = { stage: string; message: string; progressPercent?: number };
+type BuildBrief = { prompt: string; earlierBrief?: string; threadId?: string; model?: string | null; thinking?: string | null;
+  templateId?: string | null; imageKey?: string | null; forkedFromId?: string | null };
+type Question = { id: string; question: string; options?: string[] };
+type RestoredThread = {
+  threadId: string;
+  game: { id: string; title: string; tags: string[]; publishedVersionId: string | null } | null;
+  messages: Array<Turn & { details: (BuildBrief & { questions: Question[] }) | null }>;
+  versions: Array<{ id: string; versionNo: number; artifactUrl: string }>;
+  lastBuild: { status: string; request: BuildBrief | null; traceId: string | null; error: { message?: string; pendingSha?: string } | null } | null;
+  nextPage: number | null;
+};
+
+async function readStudioThread(id: string, page: number, signal?: AbortSignal): Promise<RestoredThread> {
+  const res = await fetch(`/api/studio/thread?threadId=${encodeURIComponent(id)}&page=${page}`, { cache: 'no-store', signal });
+  if (res.status === 404) throw new Error('This chat is no longer available. Open another chat or start a new one.');
+  if (!res.ok) throw new Error('Could not load this chat. Reload or choose another chat.');
+  return (await res.json() as { data: RestoredThread }).data;
+}
 
 type Design = {
   visualIdentity: string;
@@ -56,14 +75,23 @@ const TEMPLATES = [
 export function StudioScreen() {
   const searchParams = useSearchParams();
   const remixId = searchParams.get('remix');
+  const initialThreadId = useRef(searchParams.get('thread')).current;
+  const [threadId, setThreadId] = useState(initialThreadId);
+  const [loadingThread, setLoadingThread] = useState(Boolean(initialThreadId));
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [olderTurns, setOlderTurns] = useState<number | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [traceId, setTraceId] = useState<string | null>(null);
 
   const [gameId, setGameId] = useState<string | null>(null);
   const [model, setModel] = useState<string>(defaultModelId());
   const [thinking, setThinking] = useState<ThinkingLevel>('default');
   /** Questions the front desk asked about the current brief, with the answers so far. */
-  const [questions, setQuestions] = useState<{ id: string; question: string; options?: string[] }[]>([]);
+  const [questions, setQuestions] = useState<Question[]>([]);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [checking, setChecking] = useState(false);
+  const [clarifying, setClarifying] = useState<BuildBrief | null>(null);
+  const [failedBrief, setFailedBrief] = useState<BuildBrief | null>(null);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [prompt, setPrompt] = useState('');
   const [templateId, setTemplateId] = useState('');
@@ -79,7 +107,7 @@ export function StudioScreen() {
   const [elapsed, setElapsed] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   /** Set when a finished build could not be stored: publishing can be retried. */
-  const [publishRetry, setPublishRetry] = useState<{ sha: string } | null>(null);
+  const [publishRetry, setPublishRetry] = useState<{ sha: string; jobId?: string } | null>(null);
   const [retrying, setRetrying] = useState(false);
 
   const [artifactUrl, setArtifactUrl] = useState<string | null>(null);
@@ -102,9 +130,62 @@ export function StudioScreen() {
   const threadRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
+  const rememberThread = (id: string) => {
+    setThreadId(id);
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('thread') !== id) {
+      url.searchParams.set('thread', id);
+      window.history.replaceState(null, '', url);
+    }
+  };
+
+  useEffect(() => {
+    if (!initialThreadId) return;
+    const controller = new AbortController();
+    void readStudioThread(initialThreadId, 0, controller.signal).then((data) => {
+      if (controller.signal.aborted) return;
+      setTurns(data.messages);
+      setOlderTurns(data.nextPage);
+      setGameId(data.game?.id ?? null);
+      if (data.game) {
+        const version = data.versions.find((v) => v.id === data.game?.publishedVersionId) ?? data.versions[0];
+        setArtifactUrl(version?.artifactUrl ?? null);
+        setVersionNo(version?.versionNo ?? 1);
+        setTitle(data.game.title);
+        setTags(data.game.tags.join(', '));
+      }
+      const question = data.messages.at(-1)?.details;
+      if (question?.questions?.length) {
+        setClarifying({ ...question, threadId: data.threadId });
+        setQuestions(question.questions);
+      } else if (data.lastBuild && data.lastBuild.status !== 'succeeded') {
+        if (data.lastBuild.request) setFailedBrief({ ...data.lastBuild.request, threadId: data.threadId });
+        setTraceId(data.lastBuild.traceId);
+        if (data.lastBuild.error?.pendingSha) setPublishRetry({ sha: data.lastBuild.error.pendingSha, jobId: data.lastBuild.traceId ?? undefined });
+        setErrorMsg(data.lastBuild.error?.message ?? (data.lastBuild.status === 'running'
+          ? 'The last build did not report a result yet. The brief is saved.' : 'The last build stopped. You can retry the saved brief.'));
+      }
+    }).catch((err) => {
+      if (!controller.signal.aborted) setHistoryError(err instanceof Error ? err.message : 'Could not reopen this chat.');
+    }).finally(() => { if (!controller.signal.aborted) setLoadingThread(false); });
+    return () => controller.abort();
+  }, [initialThreadId]);
+
+  async function loadOlderTurns() {
+    if (!threadId || olderTurns === null || loadingOlder) return;
+    setLoadingOlder(true);
+    try {
+      const data = await readStudioThread(threadId, olderTurns);
+      setTurns((prev) => [...new Map([...data.messages, ...prev].map((turn) => [turn.id, turn])).values()]);
+      setOlderTurns(data.nextPage);
+    } catch {
+      setErrorMsg('Could not load older messages.');
+    } finally { setLoadingOlder(false); }
+  }
+
   // Remix: seed the composer from an existing game (that becomes the base).
   useEffect(() => {
-    if (!remixId) return;
+    if (!remixId || initialThreadId) return;
     let cancelled = false;
     (async () => {
       try {
@@ -124,7 +205,7 @@ export function StudioScreen() {
     return () => {
       cancelled = true;
     };
-  }, [remixId]);
+  }, [remixId, initialThreadId]);
 
   useEffect(() => {
     const saved = window.localStorage.getItem('playloop.studio.model');
@@ -175,84 +256,95 @@ export function StudioScreen() {
     }
   }, []);
 
-  /**
-   * The front desk, then the build.
-   *
-   * A one-word line used to go straight to an eight-minute generation and come back with a
-   * stranger's guess. Now the studio asks first — and once the questions are on screen, the
-   * composer's answers are folded into the brief instead of being sent as a new turn.
-   */
   const submit = async (event?: React.FormEvent) => {
     event?.preventDefault();
-    if (isGenerating || checking) return;
+    if (abortRef.current || uploading || loadingThread || historyError) return;
 
-    if (questions.length > 0) {
-      const answered = questions.map((q) => ({ question: q.question, answer: answers[q.id] ?? '' }));
-      const complete = answered.every((a) => a.answer.trim().length > 0);
-      if (!complete) return;
-      const detailed = [prompt.trim(), ...answered.map((a) => `${a.question} ${a.answer.trim()}`)].join('. ');
+    if (clarifying) {
+      const answered = questions.map((q) => ({ question: q.question, answer: answers[q.id]?.trim() ?? '' }));
+      if (answered.some((a) => !a.answer)) return;
+      const detailed = [clarifying.prompt, '', 'Clarifications:', ...answered.map((a) => `${a.question}: ${a.answer}`)].join('\n');
       setQuestions([]);
       setAnswers({});
-      void runGeneration(detailed);
+      setClarifying(null);
+      void runGeneration({ ...clarifying, prompt: detailed });
       return;
     }
 
     const asked = prompt.trim();
     if (!asked) return;
-
-    // A follow-up on an existing build is already specific — it is about the game in front
-    // of the creator. Asking "which kind of game?" there would be noise.
-    if (gameId) {
-      void runGeneration(asked);
+    const attempt: BuildBrief = { prompt: asked, threadId: threadId ?? undefined,
+      earlierBrief: !gameId ? failedBrief?.earlierBrief ?? failedBrief?.prompt : undefined };
+    if (gameId || remixId) {
+      void runGeneration(attempt);
       return;
     }
 
+    const controller = new AbortController();
+    abortRef.current = controller;
     setChecking(true);
+    setErrorMsg(null);
+    setPublishRetry(null);
+    let ready = false;
     try {
       const res = await fetch('/api/studio/clarify', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ prompt: asked, model, thinking }),
+        signal: controller.signal,
+        body: JSON.stringify({ ...attempt, model, thinking }),
       });
-      const body = (await res.json().catch(() => null)) as
-        | { ready: boolean; readback?: string; questions: { id: string; question: string; options?: string[] }[] }
-        | null;
-      if (body && !body.ready && body.questions.length > 0) {
+      if (!res.ok) {
+        const error = await res.json().catch(() => null);
+        throw new Error(error?.error?.message ?? `Could not check the brief (${res.status}).`);
+      }
+      const body = (await res.json()) as { ready: boolean; questions: Question[]; threadId?: string };
+      if (controller.signal.aborted) return;
+      if (body.threadId) {
+        attempt.threadId = body.threadId;
+        rememberThread(body.threadId);
+      }
+      if (!body.ready && body.questions?.length > 0) {
+        setClarifying(attempt);
         setQuestions(body.questions);
         setAnswers({});
         setTurns((prev) => [
           ...prev,
           { id: `ask-${Date.now()}`, role: 'user', content: asked },
-          {
-            id: `desk-${Date.now()}`,
-            role: 'assistant',
-            content: 'Before I build: ' + body.questions.map((q) => q.question).join(' '),
-          },
+          { id: `desk-${Date.now()}`, role: 'assistant', content: 'Before I build: ' + body.questions.map((q) => q.question).join(' ') },
         ]);
         setPrompt('');
-        return;
+      } else {
+        ready = true;
       }
-    } catch {
-      /* the front desk is a courtesy, not a gate: fall through and build */
+    } catch (err) {
+      if (!controller.signal.aborted) setErrorMsg(err instanceof Error ? err.message : 'Could not check the brief. Try again.');
     } finally {
-      setChecking(false);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setChecking(false);
+      }
     }
-
-    void runGeneration(asked);
+    if (ready && !controller.signal.aborted) void runGeneration(attempt);
   };
 
-  const stop = () => {
-    abortRef.current?.abort();
-    setIsGenerating(false);
-    setStage({ stage: 'stopped', message: 'Stopped. Nothing was published.' });
-  };
+  const stop = () => abortRef.current?.abort();
 
-  const runGeneration = async (asked: string) => {
-
+  const runGeneration = async (attempt: BuildBrief) => {
+    if (abortRef.current) return;
+    const asked = attempt.prompt;
+    const request: BuildBrief = { ...attempt, threadId: attempt.threadId ?? threadId ?? undefined,
+      templateId: attempt.templateId === undefined ? templateId || null : attempt.templateId,
+      imageKey: attempt.imageKey === undefined ? imageKey : attempt.imageKey,
+      forkedFromId: gameId ? null : attempt.forkedFromId === undefined ? remixId : attempt.forkedFromId,
+      model: attempt.model ?? model, thinking: attempt.thinking ?? thinking };
+    const controller = new AbortController();
+    abortRef.current = controller;
     setIsGenerating(true);
     setStage({ stage: 'spec', message: 'Waking the team…' });
     setElapsed(0);
     setErrorMsg(null);
+    setPublishRetry(null);
+    setTraceId(null);
 
     const userTurn: Turn = {
       id: `local-${Date.now()}`,
@@ -264,23 +356,13 @@ export function StudioScreen() {
     setPrompt('');
 
     try {
-      // Navigating away must stop the stream, not keep pushing events into an
-      // unmounted component for ten minutes.
-      abortRef.current?.abort();
-      const controller = new AbortController();
-      abortRef.current = controller;
       const res = await fetch('/api/studio/generate', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         signal: controller.signal,
         body: JSON.stringify({
-          prompt: asked,
+          ...request,
           gameId: gameId ?? undefined,
-          templateId: templateId || undefined,
-          imageKey: imageKey ?? undefined,
-          forkedFromId: remixId ?? undefined,
-          model,
-          thinking,
         }),
       });
 
@@ -306,9 +388,14 @@ export function StudioScreen() {
           if (!dataLine) continue;
           const data = JSON.parse(dataLine);
 
-          if (eventName === 'progress') {
+          if (eventName === 'session') {
+            rememberThread(data.threadId);
+            request.threadId = data.threadId;
+            setTraceId(data.traceId);
+          } else if (eventName === 'progress') {
             setStage({ stage: data.stage, message: data.message, progressPercent: data.progressPercent });
           } else if (eventName === 'complete') {
+            if (data.threadId) rememberThread(data.threadId);
             setGameId(data.gameId);
             setArtifactUrl(data.artifactUrl);
             setTitle(data.metadata.title);
@@ -337,6 +424,8 @@ export function StudioScreen() {
             ]);
             setImageKey(null);
             setImagePreview(null);
+            setFailedBrief(null);
+            return;
           } else if (eventName === 'error') {
             const failure = new Error(data.message ?? 'Generation failed') as Error & { payload?: unknown };
             failure.payload = data;
@@ -344,24 +433,29 @@ export function StudioScreen() {
           }
         }
       }
+      throw new Error('The build stream ended before a result arrived. Your brief was kept; retry when ready.');
     } catch (err) {
-      if ((err as { name?: string })?.name === 'AbortError') {
+      setFailedBrief(request);
+      if (controller.signal.aborted) {
         // Stopping is a normal outcome, not a failure: say so, and never leave the turn
         // list looking like the build simply vanished.
         setTurns((prev) => [
           ...prev,
-          { id: `stop-${Date.now()}`, role: 'assistant', content: 'Stopped — nothing was published.' },
+          { id: `stop-${Date.now()}`, role: 'assistant', content: 'Stopped waiting for this build. You can retry the brief.' },
         ]);
         return;
       }
       const message = err instanceof Error ? err.message : 'Generation failed';
-      const payload = (err as { payload?: { code?: string; sha?: string } }).payload;
+      const payload = (err as { payload?: { code?: string; sha?: string; traceId?: string } }).payload;
+      if (payload?.traceId) setTraceId(payload.traceId);
       setErrorMsg(message);
-      if (payload?.code === 'publish_failed' && payload.sha) setPublishRetry({ sha: payload.sha });
-      setTurns((prev) => [...prev, { id: `err-${Date.now()}`, role: 'assistant', content: message }]);
+      if (payload?.code === 'publish_failed' && payload.sha) setPublishRetry({ sha: payload.sha, jobId: payload.traceId });
     } finally {
-      setIsGenerating(false);
-      setStage(null);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setIsGenerating(false);
+        setStage(null);
+      }
     }
   };
 
@@ -376,10 +470,10 @@ export function StudioScreen() {
       const res = await fetch('/api/studio/publish', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ sha: publishRetry.sha }),
+        body: JSON.stringify(publishRetry),
       });
       const body = (await res.json()) as
-        | { data: { gameId: string; versionNo: number; artifactUrl: string } }
+        | { data: { gameId: string; threadId?: string | null; versionNo: number; artifactUrl: string } }
         | { error: { message: string; retryable?: boolean } };
       if (!res.ok || !('data' in body)) {
         const failure = 'error' in body ? body.error : { message: 'Publishing failed again.' };
@@ -387,7 +481,10 @@ export function StudioScreen() {
         return;
       }
       setGameId(body.data.gameId);
+      if (body.data.threadId) rememberThread(body.data.threadId);
+      setVersionNo(body.data.versionNo);
       setArtifactUrl(body.data.artifactUrl);
+      setFailedBrief(null);
       setPublishRetry(null);
       setErrorMsg(null);
       setTurns((prev) => [
@@ -436,7 +533,9 @@ export function StudioScreen() {
     return () => window.removeEventListener('keydown', onKey);
   }, [showPublish]);
 
-  const canSend = prompt.trim().length > 0 && !isGenerating;
+  const canSend = !isGenerating && !checking && !uploading && !loadingThread && !historyError && (clarifying
+    ? questions.every((q) => Boolean(answers[q.id]?.trim()))
+    : prompt.trim().length > 0);
 
   return (
     <main className="flex h-[100dvh] flex-col bg-neutral-950 text-white lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(380px,44%)] lg:grid-rows-[auto_minmax(0,1fr)]">
@@ -451,22 +550,21 @@ export function StudioScreen() {
         <div className="text-center">
           <div className="text-sm font-semibold">Vibecode Studio</div>
           <div className="text-[10px] text-neutral-500">
-            {gameId ? `session · v${versionNo}` : 'new session'}
+            {gameId ? `chat · v${versionNo}` : threadId ? 'saved chat' : 'new chat'}
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowDetails((v) => !v)}
-          disabled={!design && !smoke && !review}
-          className="text-xs text-neutral-400 hover:text-white disabled:opacity-30"
-        >
-          team
-        </button>
+        <div className="flex items-center gap-2">
+          <StudioChatMenu threadId={threadId} disabled={isGenerating || checking || retrying || uploading} />
+          <button type="button" onClick={() => setShowDetails((v) => !v)} disabled={!design && !smoke && !review}
+            className="text-xs text-neutral-400 hover:text-white disabled:opacity-30">team</button>
+        </div>
       </header>
 
       {/* Conversation */}
       <div ref={threadRef} className="flex-1 overflow-y-auto px-4 py-3">
-        {turns.length === 0 ? (
+        {loadingThread ? <p role="status" className="py-4 text-sm text-neutral-400">Opening chat…</p> : historyError ? (
+          <p role="alert" className="py-4 text-sm text-red-300">{historyError}</p>
+        ) : turns.length === 0 ? (
           <div className="mx-auto max-w-sm py-8 text-center">
             <div className="mb-2 text-3xl">✨</div>
             <h1 className="text-base font-semibold">Describe a game</h1>
@@ -489,6 +587,8 @@ export function StudioScreen() {
           </div>
         ) : (
           <div className="mx-auto max-w-lg space-y-2">
+            {olderTurns !== null ? <button type="button" onClick={() => void loadOlderTurns()} disabled={loadingOlder}
+              className="min-h-11 text-xs text-indigo-300">{loadingOlder ? 'Loading…' : 'Load older messages'}</button> : null}
             {turns.map((turn) => (
               <div
                 key={turn.id}
@@ -532,6 +632,7 @@ export function StudioScreen() {
         {errorMsg ? (
           <div role="alert" className="mx-auto mt-3 max-w-lg rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-[11px] text-red-200">
             <p className="font-semibold">Build failed</p>
+            {traceId ? <p className="break-all text-[11px] text-neutral-400">Build reference: {traceId}</p> : null}
             <p className="break-words">{errorMsg}</p>
             <div className="mt-2 flex gap-2">
               {publishRetry ? (
@@ -542,6 +643,12 @@ export function StudioScreen() {
                   className="rounded-lg bg-emerald-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-60"
                 >
                   {retrying ? 'Publishing…' : 'Retry publishing'}
+                </button>
+              ) : null}
+              {!publishRetry && failedBrief ? (
+                <button type="button" disabled={isGenerating || checking} onClick={() => void runGeneration(failedBrief)}
+                  className="rounded-lg bg-indigo-600 px-2 py-1 text-[11px] font-semibold disabled:opacity-50">
+                  Retry last brief
                 </button>
               ) : null}
               <button
@@ -668,6 +775,10 @@ export function StudioScreen() {
       {/* Composer */}
       <div className="border-t border-neutral-800 p-3" style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 12px)' }}>
         {remixTitle ? <div className="mb-2 text-[11px] text-neutral-500">Remixing “{remixTitle}”</div> : null}
+        {(failedBrief && !gameId) || clarifying ? (
+          <button type="button" disabled={isGenerating || checking || retrying || uploading} onClick={() => window.location.assign('/studio')}
+            className="mb-2 text-xs text-neutral-400 underline disabled:opacity-50">Start a new brief</button>
+        ) : null}
         <div className="mb-2 flex items-center gap-2 text-[11px]">
           <label className="text-neutral-500" htmlFor="studio-model">
             Model
@@ -800,7 +911,7 @@ export function StudioScreen() {
               }
             }}
             rows={1}
-            disabled={isGenerating}
+            disabled={isGenerating || checking || loadingThread || Boolean(clarifying) || Boolean(historyError)}
             placeholder={
               questions.length > 0
                 ? 'Answer above, then send'
@@ -810,7 +921,7 @@ export function StudioScreen() {
             }
             className="max-h-32 min-w-0 flex-1 resize-none rounded-xl border border-neutral-700 bg-neutral-900 px-3 py-2.5 text-sm placeholder-neutral-500 focus:border-indigo-500 focus:outline-none"
           />
-          {isGenerating ? (
+          {isGenerating || checking ? (
             <button
               type="button"
               onClick={stop}
@@ -821,7 +932,7 @@ export function StudioScreen() {
           ) : (
             <button
               type="submit"
-              disabled={!canSend && questions.length === 0}
+              disabled={!canSend}
               className="shrink-0 rounded-xl bg-gradient-to-r from-indigo-500 to-pink-500 px-4 py-2.5 text-sm font-semibold disabled:opacity-40"
             >
               {checking ? '…' : questions.length > 0 ? 'Build' : gameId ? 'Refine' : '✨ Vibe'}

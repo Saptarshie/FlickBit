@@ -29,10 +29,12 @@ ${preferredTemplateId ? `Preferred base archetype: ${preferredTemplateId}` : ''}
 
     const cleaned = responseText.replace(/```json/g, '').replace(/```/g, '').trim();
     const parsed = JSON.parse(cleaned);
-
-    const templateId =
-      preferredTemplateId ||
-      (KNOWN_TEMPLATES.includes(parsed.templateId) ? parsed.templateId : pickTemplateFromPrompt(prompt));
+    if (typeof parsed?.coreMechanic !== 'string' || !parsed.coreMechanic.trim() ||
+        typeof parsed.concept !== 'string' || !parsed.concept.trim()) {
+      throw new Error('The planner did not describe a concept and playable mechanic.');
+    }
+    // The archetype is a code reference only, not a classifier or a substitute for the brief.
+    const templateId = preferredTemplateId || (KNOWN_TEMPLATES.includes(parsed.templateId) ? parsed.templateId : 'custom');
 
     // Phaser is the default: its warm-started cost is paid once per session
     // and it lifts the ceiling on what a generated game can be. The planner may
@@ -42,10 +44,13 @@ ${preferredTemplateId ? `Preferred base archetype: ${preferredTemplateId}` : ''}
     // explicit choices, `direct-html` is an accepted alias, and a model that invents
     // an engine still falls back to the default. One place decides what exists.
     const runtime = canonicalRuntimeId(String(parsed.runtime ?? '')) ?? 'phaser4';
+    const assetMode = parsed.assetMode === 'procedural' ? 'procedural' : 'catalogue';
 
     return {
       title: String(parsed.title || 'PlayLoop Game'),
       runtime,
+      assetMode,
+      buildScope: parsed.buildScope === 'small' ? 'small' : 'standard',
       runtimeReason: parsed.runtimeReason ? String(parsed.runtimeReason) : undefined,
       concept: String(parsed.concept || prompt),
       genre: String(parsed.genre || 'arcade'),
@@ -57,31 +62,8 @@ ${preferredTemplateId ? `Preferred base archetype: ${preferredTemplateId}` : ''}
       loseCondition: String(parsed.loseCondition || 'Game over on collision'),
       audioNotes: parsed.audioNotes ? String(parsed.audioNotes) : undefined,
     };
-  } catch {
-    // Fallback on JSON parse error
-    const templateId = preferredTemplateId || pickTemplateFromPrompt(prompt);
-    return {
-      title: prompt.slice(0, 30).trim() || 'Custom Game',
-      runtime: 'phaser4',
-      concept: prompt,
-      genre: 'arcade',
-      templateId,
-      coreMechanic: 'Interact to survive and earn points',
-      controls: 'Tap or drag',
-      palette: ['#0f172a', '#38bdf8', '#fb7185', '#34d399', '#fde047'],
-      loseCondition: 'Game over when lives reach 0',
-    };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : 'unknown provider failure';
+    throw new Error(`Could not create a usable game plan: ${detail}`, { cause: error });
   }
-}
-
-function pickTemplateFromPrompt(prompt: string): string {
-  const p = prompt.toLowerCase();
-  if (p.includes('flap') || p.includes('bird')) return 'flappy';
-  if (p.includes('snake') || p.includes('worm')) return 'snake';
-  if (p.includes('brick') || p.includes('break') || p.includes('pong')) return 'brick-breaker';
-  if (p.includes('match') || p.includes('candy') || p.includes('gem')) return 'match-3';
-  if (p.includes('memory') || p.includes('card') || p.includes('flip')) return 'memory';
-  if (p.includes('shoot') || p.includes('space') || p.includes('laser')) return 'shooter';
-  if (p.includes('toss') || p.includes('throw') || p.includes('sling') || p.includes('angry')) return 'physics-toss';
-  return 'tap-runner';
 }

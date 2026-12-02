@@ -1,4 +1,4 @@
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { gameVersions, games, scores } from '@playloop/db';
 import { getDb } from '../../../../../src/lib/db';
@@ -43,7 +43,7 @@ export const POST = wrap<{ id: string }>(async (req, ctx) => {
   const input = await parseBody(req, scoreSchema);
 
   const db = getDb();
-  const gameRows = await db.select({ id: games.id }).from(games).where(eq(games.id, gameId)).limit(1);
+  const gameRows = await db.select({ id: games.id }).from(games).where(and(eq(games.id, gameId), isNull(games.deletedAt))).limit(1);
   if (gameRows.length === 0) return jsonError('not_found', 'Game not found', 404);
 
   const versionId = input.versionId ?? null;
@@ -86,7 +86,7 @@ export const GET = wrap<{ id: string }>(async (req, ctx) => {
   const { id: gameId } = parseValue(await ctx.params, paramsSchema);
 
   const db = getDb();
-  const gameRows = await db.select({ id: games.id }).from(games).where(eq(games.id, gameId)).limit(1);
+  const gameRows = await db.select({ id: games.id }).from(games).where(and(eq(games.id, gameId), isNull(games.deletedAt))).limit(1);
   if (gameRows.length === 0) return jsonError('not_found', 'Game not found', 404);
 
   const rows = await db
