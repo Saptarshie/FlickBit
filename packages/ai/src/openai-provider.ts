@@ -61,7 +61,9 @@ export class OpenAiCompatProvider implements AiProvider {
     // repairs needs far more than the old 24k, and truncation mid-file loses the
     // whole build. 128k leaves headroom without inviting a 10-minute completion on
     // every small repair (repairs pass their own, smaller budget).
-    this.maxTokens = opts.maxTokens ?? 128_000;
+    // 64k output per call. Large enough for a 200 KB artifact in one completion, and the
+    // continuation loop below splices a second window on when a file runs longer.
+    this.maxTokens = opts.maxTokens ?? 64_000;
     // Idle timeout between streamed chunks. Long games stream for minutes, so
     // this must be generous; a dead socket still aborts promptly.
     this.timeoutMs = opts.timeoutMs ?? 120_000;
@@ -70,7 +72,13 @@ export class OpenAiCompatProvider implements AiProvider {
 
   async generateText(
     prompt: string,
-    options: { systemPrompt?: string; temperature?: number; images?: string[]; signal?: AbortSignal } = {}
+    options: {
+      systemPrompt?: string;
+      temperature?: number;
+      images?: string[];
+      signal?: AbortSignal;
+      effort?: 'low' | 'medium' | 'high';
+    } = {}
   ): Promise<string> {
     const messages: ChatMessage[] = [];
     if (options.systemPrompt) messages.push({ role: 'system', content: options.systemPrompt });
@@ -89,10 +97,10 @@ export class OpenAiCompatProvider implements AiProvider {
       messages.push({ role: 'user', content: prompt });
     }
 
-    let result = await this.complete(messages, options.temperature, this.maxTokens, options.signal);
+    let result = await this.complete(messages, options.temperature, this.maxTokens, options.signal, options.effort);
     if (result.content.trim().length === 0) {
       // Reasoning models can spend the whole budget thinking. Retry once bigger.
-      result = await this.complete(messages, options.temperature, this.maxTokens, options.signal);
+      result = await this.complete(messages, options.temperature, this.maxTokens, options.signal, options.effort);
     }
     if (result.content.trim().length === 0) {
       throw new Error(
@@ -118,7 +126,8 @@ export class OpenAiCompatProvider implements AiProvider {
         ],
         options.temperature,
         this.maxTokens,
-        options.signal
+        options.signal,
+        options.effort
       );
       if (continuation.content.trim().length === 0) break;
       full += continuation.content;
@@ -142,7 +151,8 @@ export class OpenAiCompatProvider implements AiProvider {
     messages: ChatMessage[],
     temperature: number | undefined,
     maxTokens: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    effort?: 'low' | 'medium' | 'high'
   ): Promise<{ content: string; finishReason: string }> {
     const controller = new AbortController();
     // A caller's abort (the studio's Stop, or a browser that went away) ends the request
@@ -172,6 +182,9 @@ export class OpenAiCompatProvider implements AiProvider {
           max_tokens: maxTokens,
           stream: true,
           ...(temperature === undefined ? {} : { temperature }),
+          // Verified against the gateway for both studio models: an unknown value is a
+          // 400, so this is only ever sent when the caller chose a level.
+          ...(effort === undefined ? {} : { reasoning_effort: effort }),
         }),
         signal: controller.signal,
       });

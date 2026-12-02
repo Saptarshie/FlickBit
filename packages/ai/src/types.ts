@@ -182,6 +182,8 @@ export interface AiProvider {
       images?: string[];
       /** Aborts the in-flight request: the studio's Stop button, and a closed SSE stream. */
       signal?: AbortSignal;
+      /** How much the model may think before answering. Unset means the model's default. */
+      effort?: 'low' | 'medium' | 'high';
     },
   ): Promise<string>;
 }

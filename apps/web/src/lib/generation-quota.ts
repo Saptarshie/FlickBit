@@ -10,7 +10,10 @@
  * single-instance deployment. A horizontally scaled deployment must move this
  * to Redis/Postgres — the call site does not change.
  */
-export const MAX_PROMPT_LENGTH = 600;
+// 32k characters. The planner reads the brief once and the coder sees it through the
+// plan, so a long, technical brief is cheap; the old 600 was a text-input guard, not a
+// model limit, and it rejected the very prompts a serious creator writes.
+export const MAX_PROMPT_LENGTH = 32_000;
 export const GENERATIONS_PER_HOUR = 12;
 
 type Bucket = { hits: number[]; };

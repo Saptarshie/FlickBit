@@ -1,5 +1,5 @@
 import { playOriginFor } from '@/lib/play-origin';
-import { resolveStudioModel } from '@/lib/studio-models';
+import { resolveStudioModel, resolveThinking } from '@/lib/studio-models';
 import { z } from 'zod';
 import { NextRequest } from 'next/server';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -46,6 +46,7 @@ const bodySchema = z.object({
   forkedFromId: z.uuid().nullish(),
   // Optional: the picker's model id. Validated against the studio list, not the gateway.
   model: z.string().max(120).nullish(),
+  thinking: z.string().max(16).nullish(),
 });
 
 type Body = z.infer<typeof bodySchema>;
@@ -303,6 +304,8 @@ export async function POST(req: NextRequest) {
   // The picker sends an id; the list decides whether it is real. An unknown id falls back
   // to the default rather than being forwarded to the gateway.
   const chosenModel = resolveStudioModel(typeof body.model === 'string' ? body.model : null);
+  const effort = resolveThinking(typeof body.thinking === 'string' ? body.thinking : null);
+  const effortOption = effort === 'default' ? {} : { effort };
 
   const artifactDir = artifactsDir();
   const playOrigin = playOriginFor(req.headers.get('host'));
@@ -335,7 +338,7 @@ export async function POST(req: NextRequest) {
       const provider: AiProvider = {
         generateText: async (prompt, options = {}) => {
           if (cancel.signal.aborted) throw new Error('cancelled by the creator');
-          return base.generateText(prompt, { ...options, signal: cancel.signal });
+          return base.generateText(prompt, { ...effortOption, ...options, signal: cancel.signal });
         },
       };
       await sendEvent('progress', {

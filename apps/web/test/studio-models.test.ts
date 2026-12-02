@@ -19,3 +19,14 @@ describe('studio model list', () => {
     expect(resolveStudioModel('z-ai/glm-5.3-flash')?.label).toBe('GLM 5.3 Flash');
   });
 });
+
+describe('thinking level', () => {
+  it('only ever produces a value the gateway accepts', async () => {
+    const { resolveThinking, THINKING_LEVELS } = await import('../src/lib/studio-models');
+    expect(THINKING_LEVELS.map((l) => l.id)).toEqual(['default', 'low', 'medium', 'high']);
+    expect(resolveThinking('high')).toBe('high');
+    expect(resolveThinking('HIGH')).toBe('default'); // unknown → model's own default
+    expect(resolveThinking('extreme')).toBe('default');
+    expect(resolveThinking(null)).toBe('default');
+  });
+});

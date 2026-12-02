@@ -11,7 +11,7 @@
 import { NextResponse } from 'next/server';
 import { checkBrief, providerForModel } from '@playloop/ai';
 import { auth } from '../../../../auth';
-import { defaultModelId, resolveStudioModel } from '@/lib/studio-models';
+import { defaultModelId, resolveStudioModel, resolveThinking } from '@/lib/studio-models';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -22,7 +22,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: { code: 'unauthorized', message: 'Sign in to create.' } }, { status: 401 });
   }
 
-  let body: { prompt?: unknown; model?: unknown } = {};
+  let body: { prompt?: unknown; model?: unknown; thinking?: unknown } = {};
   try {
     body = await req.json();
   } catch {
@@ -42,6 +42,13 @@ export async function POST(req: Request) {
     return NextResponse.json({ ready: true, questions: [] });
   }
 
-  const check = await checkBrief(prompt, provider);
+  const effort = resolveThinking(typeof body.thinking === 'string' ? body.thinking : null);
+  // The front desk is one short completion: the cheapest level is the right default here
+  // unless the creator picked something else.
+  const tuned = effort === 'default' ? provider : {
+    generateText: (text: string, options: Parameters<typeof provider.generateText>[1] = {}) =>
+      provider.generateText(text, { ...options, effort }),
+  };
+  const check = await checkBrief(prompt, tuned);
   return NextResponse.json(check);
 }

@@ -69,16 +69,23 @@ describe('POST /api/studio/generate', () => {
     }
   });
 
-  it('rejects prompts over the length cap', async () => {
+  it('rejects prompts over the 32k cap', async () => {
     const { POST } = await import('../app/api/studio/generate/route');
     const req = new NextRequest('http://localhost:3000/api/studio/generate', {
       method: 'POST',
-      body: JSON.stringify({ prompt: 'a'.repeat(700) }),
+      body: JSON.stringify({ prompt: 'a'.repeat(32_001) }),
     });
     const res = await POST(req);
     expect(res.status).toBe(400);
     const json = await res.json();
-    expect(json.error.message).toContain('600');
+    expect(json.error.message).toContain('32000');
+  });
+
+  it('accepts a long, technical brief that the old 600 cap rejected', async () => {
+    // The screenshot that raised this: a real spec (canvas, WebAudio, exact controls) was
+    // refused for being 700 characters, which is a text-input guard nobody wanted.
+    const { MAX_PROMPT_LENGTH } = await import('../src/lib/generation-quota');
+    expect(MAX_PROMPT_LENGTH).toBe(32_000);
   });
 
   it('streams progress and completes game creation over SSE', { timeout: 120_000 }, async () => {

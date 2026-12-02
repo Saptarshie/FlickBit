@@ -37,10 +37,23 @@ describe('OpenAiCompatProvider', () => {
     expect(f.count).toBe(2);
     // deepseek-v4.1-flash accepts 384k; the default must not starve it (the old
     // 24k budget truncated a 60 KB game mid-file).
+    // 64k per call, and the retry must not shrink it.
     const first = f.calls[0] as { max_tokens: number };
     const second = f.calls[1] as { max_tokens: number };
-    expect(first.max_tokens).toBeGreaterThanOrEqual(64_000);
-    expect(second.max_tokens).toBeGreaterThanOrEqual(first.max_tokens);
+    expect(first.max_tokens).toBe(64_000);
+    expect(second.max_tokens).toBe(64_000);
+  });
+
+  it('sends reasoning_effort only when a level was chosen', async () => {
+    const f = fakeFetch([{ content: 'a' }, { content: 'b' }]);
+    const p = new OpenAiCompatProvider({ ...base, fetchImpl: f.impl });
+    await p.generateText('hi');
+    await p.generateText('hi', { effort: 'high' });
+    const plain = f.calls[0] as Record<string, unknown>;
+    const tuned = f.calls[1] as Record<string, unknown>;
+    // Unset means the model decides; a stray value is a 400 from the gateway.
+    expect('reasoning_effort' in plain).toBe(false);
+    expect(tuned.reasoning_effort).toBe('high');
   });
 
   it('assembles a streamed (SSE) completion', async () => {

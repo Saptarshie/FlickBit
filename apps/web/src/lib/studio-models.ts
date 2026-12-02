@@ -27,6 +27,27 @@ export const STUDIO_MODELS: StudioModel[] = [
   },
 ];
 
+/**
+ * How hard the model may think before answering.
+ *
+ * Both studio models accept `reasoning_effort` on this gateway (checked: low/medium/high
+ * all return 200); an unknown value is a 400, so the value is validated here and only sent
+ * when it is one of these. "default" sends nothing at all and lets the model decide.
+ */
+export type ThinkingLevel = 'default' | 'low' | 'medium' | 'high';
+
+export const THINKING_LEVELS: { id: ThinkingLevel; label: string; blurb: string }[] = [
+  { id: 'default', label: 'Default', blurb: 'Whatever the model prefers' },
+  { id: 'low', label: 'Low', blurb: 'Fastest; best for small tweaks' },
+  { id: 'medium', label: 'Medium', blurb: 'Balanced' },
+  { id: 'high', label: 'High', blurb: 'Slowest; best for new games' },
+];
+
+export function resolveThinking(value: string | null | undefined): ThinkingLevel {
+  const match = THINKING_LEVELS.find((t) => t.id === value);
+  return match?.id ?? 'default';
+}
+
 export function defaultModelId(): string {
   return STUDIO_MODELS.find((m) => m.isDefault)?.id ?? STUDIO_MODELS[0]?.id ?? '';
 }

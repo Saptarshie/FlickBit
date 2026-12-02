@@ -5,7 +5,7 @@ import { useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { SHIM_VERSION } from '@playloop/sdk';
 import { artifactSrc } from '@/lib/artifact-url';
-import { STUDIO_MODELS, defaultModelId } from '@/lib/studio-models';
+import { STUDIO_MODELS, THINKING_LEVELS, defaultModelId, resolveThinking, type ThinkingLevel } from '@/lib/studio-models';
 
 type Turn = {
   id: string;
@@ -59,6 +59,7 @@ export function StudioScreen() {
 
   const [gameId, setGameId] = useState<string | null>(null);
   const [model, setModel] = useState<string>(defaultModelId());
+  const [thinking, setThinking] = useState<ThinkingLevel>('default');
   /** Questions the front desk asked about the current brief, with the answers so far. */
   const [questions, setQuestions] = useState<{ id: string; question: string; options?: string[] }[]>([]);
   const [answers, setAnswers] = useState<Record<string, string>>({});
@@ -135,6 +136,14 @@ export function StudioScreen() {
   }, [model]);
 
   useEffect(() => {
+    setThinking(resolveThinking(window.localStorage.getItem('playloop.studio.thinking')));
+  }, []);
+
+  useEffect(() => {
+    window.localStorage.setItem('playloop.studio.thinking', thinking);
+  }, [thinking]);
+
+  useEffect(() => {
     threadRef.current?.scrollTo({ top: threadRef.current.scrollHeight, behavior: 'smooth' });
   }, [turns.length, isGenerating, questions.length]);
 
@@ -203,7 +212,7 @@ export function StudioScreen() {
       const res = await fetch('/api/studio/clarify', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ prompt: asked, model }),
+        body: JSON.stringify({ prompt: asked, model, thinking }),
       });
       const body = (await res.json().catch(() => null)) as
         | { ready: boolean; readback?: string; questions: { id: string; question: string; options?: string[] }[] }
@@ -271,6 +280,7 @@ export function StudioScreen() {
           imageKey: imageKey ?? undefined,
           forkedFromId: remixId ?? undefined,
           model,
+          thinking,
         }),
       });
 
@@ -675,6 +685,29 @@ export function StudioScreen() {
             ))}
           </select>
           <span className="truncate text-neutral-500">{STUDIO_MODELS.find((m) => m.id === model)?.blurb}</span>
+        </div>
+
+        <div className="mb-2 flex items-center gap-2 text-[11px]">
+          <span className="text-neutral-500">Thinking</span>
+          <div role="group" aria-label="Thinking level" className="flex overflow-hidden rounded-lg border border-neutral-700">
+            {THINKING_LEVELS.map((level) => (
+              <button
+                key={level.id}
+                type="button"
+                aria-pressed={thinking === level.id}
+                title={level.blurb}
+                onClick={() => setThinking(level.id)}
+                className={`px-2 py-1 ${
+                  thinking === level.id ? 'bg-indigo-600 text-white' : 'bg-neutral-900 text-neutral-300 hover:bg-neutral-800'
+                }`}
+              >
+                {level.label}
+              </button>
+            ))}
+          </div>
+          <span className="truncate text-neutral-500">
+            {THINKING_LEVELS.find((l) => l.id === thinking)?.blurb}
+          </span>
         </div>
 
         <div className="mb-2 flex gap-1.5 overflow-x-auto pb-1 text-[11px]">
