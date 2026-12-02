@@ -35,12 +35,12 @@ describe('runtime registry', () => {
 });
 
 describe('planPrefetch', () => {
-  it('never fetches micro, and skips an engine that is not installed yet', () => {
-    // phaser4 and babylon ship today; ludra does not (no bundled build behind it yet).
+  it('never fetches micro, and warms every engine that is actually installed', () => {
+    // All three shared runtimes ship today; micro has no file at all.
     expect(planPrefetch(['micro'])).toEqual([]);
-    expect(planPrefetch(['ludra'])).toEqual([]);
     expect(planPrefetch(['phaser4']).map((r) => r.id)).toEqual(['phaser4']);
     expect(planPrefetch(['babylon']).map((r) => r.id)).toEqual(['babylon']);
+    expect(planPrefetch(['ludra']).map((r) => r.id)).toEqual(['ludra']);
   });
 
   it('dedupes, skips already-loaded engines, and keeps the byte budget', () => {
@@ -92,16 +92,15 @@ describe('registry reflects what is actually installed', () => {
     expect(babylon.sizeMeasured).toBe(true);
   });
 
-  it('keeps ludra unavailable but measured: packaging works, authoring does not', () => {
+  it('publishes ludra as a measured shared runtime', () => {
     const ludra = RUNTIMES.ludra;
-    // Packaging is proven (47 KB gzip for engine + game, spikes/002-ludra-bundle), so the
-    // size is real; the adapter that authors a scene is not built, so the planner may not
-    // pick it yet.
-    expect(ludra.available).toBe(false);
+    // 136 KB raw / 46 KB gzip, published by scripts/install-runtime.mjs. The artifact
+    // around it measured 4 KB, which is the whole point of not inlining the engine.
+    expect(ludra.available).toBe(true);
     expect(ludra.status).toBe('experimental');
-    expect(ludra.engineDelivery).toBe('bundled');
+    expect(ludra.engineDelivery).toBe('shared');
     expect(ludra.sizeMeasured).toBe(true);
-    expect(ludra.approxGzipBytes).toBe(47 * 1024);
+    expect(ludra.approxGzipBytes).toBe(46 * 1024);
   });
 });
 
@@ -138,10 +137,13 @@ describe('selectRuntime: policy before opinion', () => {
     expect(selectRuntime({ entityCount: 200 }).id).toBe('phaser4');
   });
 
-  it('refuses ludra while it is experimental, and says so in the rejected list', () => {
-    const choice = selectRuntime({ deterministicTests: true, physics: true });
-    expect(choice.id).toBe('phaser4');
-    expect(choice.rejected.some((r) => r.id === 'ludra' && /experimental/.test(r.why))).toBe(true);
+  it('chooses ludra only when the brief wants provable gameplay', () => {
+    expect(selectRuntime({ deterministicTests: true }).id).toBe('ludra');
+    // An ordinary 2D game still gets Phaser: Ludra's advantage is proof, not features.
+    const plain = selectRuntime({ physics: true });
+    expect(plain.id).toBe('phaser4');
+    // Babylon is still rejected, with a reason — that is not a failure, it is the audit.
+    expect(plain.rejected.map((r) => r.id)).toContain('babylon');
   });
 
   it('explains why babylon is rejected for a 2D brief', () => {

@@ -28,6 +28,9 @@ const ENGINES = {
   // curated entry with esbuild; `entry` is the source of truth for what a 3D
   // game may assume exists on window.BABYLON.
   babylon: { pkg: '@babylonjs/core', entry: 'runtimes/babylon/entry.js' },
+  // Ludra ships a browser entry with no dependencies; we publish only what a game
+  // needs (startGame + validateScene), not the CLI surface.
+  ludra: { pkg: '@ludra/core', entry: 'runtimes/ludra/entry.js' },
 };
 
 /** Build the tree-shaken bundle for an entry that is not a ready-made file. */

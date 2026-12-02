@@ -36,7 +36,8 @@
     "phaser": "4.2.1",
     "tsx": "^4.23.15",
     "turbo": "^2",
-    "typescript": "^5"
+    "typescript": "^5",
+    "@ludra/core": "0.97.0"
   },
   "dependencies": {
     "@playloop/assets": "workspace:*"

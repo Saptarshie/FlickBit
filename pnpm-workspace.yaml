@@ -1,6 +1,7 @@
 packages:
   - "apps/*"
   - "packages/*"
+  - "packages/engines/*"
 allowBuilds:
   esbuild: true
   sharp: true

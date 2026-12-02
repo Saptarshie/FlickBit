@@ -106,16 +106,15 @@ export const RUNTIMES: Record<RuntimeId, RuntimeDescriptor> = {
   },
   ludra: {
     id: 'ludra',
-    // Packaging is solved: our own esbuild wrapper turns a scene into one inline HTML at
-    // 47 KB gzip for engine + game (spikes/002-ludra-bundle). It stays `available: false`
-    // until the adapter can take a model-authored scene with scripts and assets - a
-    // runtime we can serve but cannot author is not an option the planner may pick.
+    // 136 KB raw / 46 KB gzip published as a shared runtime (scripts/install-runtime.mjs).
+    // The artifact carries only the scene and its scripts: the spike's artifact measured
+    // 4 KB next to this engine, and played (spikes/002-ludra-bundle, .artifacts/ludra-e2e).
     version: '0.97.0',
-    available: false,
+    available: true,
     capabilities: ['2d', 'deterministic', 'tilemaps', 'physics', 'agent-native', 'headless-tests'],
-    approxGzipBytes: 47 * 1024,
+    approxGzipBytes: 46 * 1024,
     status: 'experimental',
-    engineDelivery: 'bundled',
+    engineDelivery: 'shared',
     sizeMeasured: true,
   },
 };
