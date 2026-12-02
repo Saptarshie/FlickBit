@@ -344,24 +344,33 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
   /* ------------------------------------------------------------------ */
 
 
-  const gesture = useRef({
-    active: false,
-    pointerId: -1,
-    startX: 0,
-    startY: 0,
-    lastX: 0,
-    lastY: 0,
-    rectLeft: 0,
-    rectTop: 0,
-    mode: 'undecided' as 'undecided' | 'scroll' | 'game',
-    moved: false,
-    lastWheel: 0,
-  });
+  /**
+   * One entry per pointer that is down, keyed by pointerId.
+   *
+   * The first pointer owns the gesture that decides scroll-vs-play; every pointer, once
+   * we are playing, is forwarded independently. Nothing here may assume a single finger:
+   * a twin-stick card holds two at once, and lifting one must not disarm the other.
+   */
+  const pointers = useRef(
+    new Map<
+      number,
+      {
+        startX: number;
+        startY: number;
+        rectLeft: number;
+        rectTop: number;
+        moved: boolean;
+        mode: 'undecided' | 'scroll' | 'game';
+      }
+    >(),
+  );
+  const primaryId = useRef<number | null>(null);
+  const lastWheel = useRef(0);
 
   /** Host viewport -> guest CSS pixels (the frame is rendered 1:1). */
-  const toGuest = (g: typeof gesture.current, clientX: number, clientY: number) => ({
-    x: clientX - g.rectLeft,
-    y: clientY - g.rectTop,
+  const toGuest = (rect: { left: number; top: number }, clientX: number, clientY: number) => ({
+    x: clientX - rect.left,
+    y: clientY - rect.top,
   });
 
   const enterPlay = () => {
@@ -372,111 +381,122 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
     syncPlayback();
   };
 
-  const forward = (kind: 'down' | 'move' | 'up' | 'cancel' | 'tap', clientX: number, clientY: number) => {
-    const g = gesture.current;
-    const { x, y } = toGuest(g, clientX, clientY);
-    const pointerId = g.pointerId > 0 ? g.pointerId : 1;
+  const forward = (
+    kind: 'down' | 'move' | 'up' | 'cancel' | 'tap',
+    rect: { left: number; top: number },
+    clientX: number,
+    clientY: number,
+    pointerId: number,
+  ) => {
+    const { x, y } = toGuest(rect, clientX, clientY);
     const host = hostRef.current;
     host?.input({ kind, x, y, pointerId, pointerType: 'touch' });
-    // Dev-only trace: `window.__PLAYLOOP_DEBUG__ = true` then every forwarded
-    // pointer lands in window.__plInput — the fastest way to tell "the game
-    // never got the event" from "the game ignored it".
+    // Dev-only trace: `window.__PLAYLOOP_DEBUG__ = true` keeps a short log of every
+    // forwarded pointer, which is how a two-finger bug is told apart from a game bug.
     if (typeof window !== 'undefined' && (window as unknown as { __PLAYLOOP_DEBUG__?: boolean }).__PLAYLOOP_DEBUG__) {
-      (window as unknown as { __plInput?: unknown }).__plInput = {
-        gameId: card.id,
-        kind,
-        x,
-        y,
-        pointerId,
-        host: host ? 'live' : 'missing',
-        at: Date.now(),
-      };
+      const w = window as unknown as { __plInputLog?: unknown[] };
+      const log = w.__plInputLog ?? (w.__plInputLog = []);
+      log.push({ gameId: card.id, kind, x, y, pointerId, at: Date.now() });
+      if (log.length > 200) log.splice(0, log.length - 200);
     }
   };
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!isActive) return;
     const rect = iframeRef.current?.getBoundingClientRect();
-    gesture.current = {
-      ...gesture.current,
-      active: true,
-      pointerId: event.pointerId,
+    const box = { left: rect?.left ?? 0, top: rect?.top ?? 0 };
+    const id = event.pointerId || 1;
+
+    pointers.current.set(id, {
       startX: event.clientX,
       startY: event.clientY,
-      lastX: event.clientX,
-      lastY: event.clientY,
-      rectLeft: rect?.left ?? 0,
-      rectTop: rect?.top ?? 0,
-      mode: 'undecided',
+      rectLeft: box.left,
+      rectTop: box.top,
       moved: false,
-    };
+      mode: engaged ? 'game' : 'undecided',
+    });
+    if (primaryId.current === null || !engaged) primaryId.current = primaryId.current ?? id;
     try {
-      event.currentTarget.setPointerCapture(event.pointerId);
+      event.currentTarget.setPointerCapture(id);
     } catch {
       /* not critical: pointerup still fires on the element */
     }
-    if (engaged) {
-      gesture.current.mode = 'game';
-      forward('down', event.clientX, event.clientY);
-    }
+    if (engaged) forward('down', box, event.clientX, event.clientY, id);
   };
 
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const g = gesture.current;
-    if (!g.active) return;
-    g.lastX = event.clientX;
-    g.lastY = event.clientY;
+    const id = event.pointerId || 1;
+    const g = pointers.current.get(id);
+    if (!g) return;
     const dx = event.clientX - g.startX;
     const dy = event.clientY - g.startY;
     if (Math.abs(dx) > 6 || Math.abs(dy) > 6) g.moved = true;
+    const box = { left: g.rectLeft, top: g.rectTop };
 
+    // Only the pointer that owns the browse decision may turn a drag into a scroll or
+    // into the first press of a game; the others are play input from the moment we play.
     if (g.mode === 'undecided') {
+      if (id !== primaryId.current) {
+        g.mode = 'game';
+        enterPlay();
+        forward('down', box, g.startX, g.startY, id);
+        forward('move', box, event.clientX, event.clientY, id);
+        return;
+      }
       if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx) * 1.15) {
         g.mode = 'scroll';
         return;
       }
       if (Math.abs(dx) < 6 && Math.abs(dy) < 12) return;
-      // Any deliberate drag belongs to the game from here on.
       g.mode = 'game';
       enterPlay();
-      forward('down', g.startX, g.startY);
+      forward('down', box, g.startX, g.startY, id);
     }
-    if (g.mode === 'game') forward('move', event.clientX, event.clientY);
+    if (g.mode === 'game') forward('move', box, event.clientX, event.clientY, id);
   };
 
   const endGesture = (event: ReactPointerEvent<HTMLDivElement>, cancelled = false) => {
-    const g = gesture.current;
-    if (!g.active) return;
-    g.active = false;
-    const dy = event.clientY - g.startY;
+    const id = event.pointerId || 1;
+    const g = pointers.current.get(id);
+    if (!g) return;
+    pointers.current.delete(id);
 
+    const box = { left: g.rectLeft, top: g.rectTop };
     try {
-      event.currentTarget.releasePointerCapture?.(event.pointerId);
+      event.currentTarget.releasePointerCapture?.(id);
     } catch {
       /* ignore */
     }
 
-    if (g.mode === 'scroll') {
-      if (dy <= -SCROLL_THRESHOLD) onNext();
-      else if (dy >= SCROLL_THRESHOLD) onPrev();
-      return;
-    }
     if (g.mode === 'game') {
-      forward(cancelled ? 'cancel' : 'up', event.clientX, event.clientY);
+      forward(cancelled ? 'cancel' : 'up', box, event.clientX, event.clientY, id);
+      if (pointers.current.size === 0) primaryId.current = null;
       return;
     }
+
+    const dy = event.clientY - g.startY;
+    if (g.mode === 'scroll') {
+      if (id === primaryId.current) {
+        if (dy <= -SCROLL_THRESHOLD) onNext();
+        else if (dy >= SCROLL_THRESHOLD) onPrev();
+      }
+      if (pointers.current.size === 0) primaryId.current = null;
+      return;
+    }
+
     if (!g.moved && !cancelled) {
       // A tap is a real game input: enter play mode and replay it.
       enterPlay();
-      forward('tap', event.clientX, event.clientY);
+      forward('tap', box, event.clientX, event.clientY, id);
     }
+    if (pointers.current.size === 0) primaryId.current = null;
   };
 
   const onWheel = (event: React.WheelEvent<HTMLDivElement>) => {
     const now = Date.now();
-    if (now - gesture.current.lastWheel < WHEEL_COOLDOWN_MS) return;
+    if (now - lastWheel.current < WHEEL_COOLDOWN_MS) return;
     if (Math.abs(event.deltaY) < 18) return;
-    gesture.current.lastWheel = now;
+    lastWheel.current = now;
     // Wheeling is a browse gesture: leave play mode so the rail and cards stay
     // reachable, then move one card.
     if (useFeedStore.getState().engagedGameId) useFeedStore.getState().setEngaged(null);
@@ -580,10 +600,37 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
             fontWeight: 600,
           }}
         >
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <span style={{ width: 6, height: 6, borderRadius: 3, background: engaged ? '#4ade80' : '#a3a3a3' }} />
-            {engaged ? 'Playing' : 'Tap to play'}
-          </span>
+          {engaged ? (
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <span style={{ width: 6, height: 6, borderRadius: 3, background: '#4ade80' }} />
+              Playing
+            </span>
+          ) : (
+            /* It says "Tap to play", so it has to be tappable: on a desktop there is no
+               other obvious target, and a chip that looks like a button but is a span is
+               the reason a mouse user concluded the game would not start. */
+            <button
+              type="button"
+              onClick={enterPlay}
+              aria-label={`Play ${card.title}`}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                background: 'transparent',
+                border: 'none',
+                color: 'inherit',
+                font: 'inherit',
+                fontWeight: 600,
+                padding: '8px 4px',
+                margin: '-8px -4px',
+                cursor: 'pointer',
+              }}
+            >
+              <span style={{ width: 6, height: 6, borderRadius: 3, background: '#a3a3a3' }} />
+              Tap to play
+            </button>
+          )}
           {engaged ? (
             <button
               type="button"

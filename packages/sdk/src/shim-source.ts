@@ -599,8 +599,21 @@ export const SHIM_SOURCE = String.raw`
   w.PlayLoop = api;
 
   /* ---- host to guest messages ---- */
-  var activeTarget = null;
-  var activePointerId = 1;
+  // One entry per finger that is currently down. A twin-stick game holds two at once,
+  // and a single "active target" made the second finger evict the first: the joystick
+  // lost its capture and its moves were delivered to whatever sat under the new point.
+  var pointers = {};
+
+  function liveTouches(exceptId, el) {
+    var list = [];
+    for (var key in pointers) {
+      if (!Object.prototype.hasOwnProperty.call(pointers, key)) { continue; }
+      if (String(key) === String(exceptId)) { continue; }
+      var rec = pointers[key];
+      try { list.push(new w.Touch({ identifier: Number(key), target: rec.target || el, clientX: rec.x, clientY: rec.y })); } catch (e) {}
+    }
+    return list;
+  }
 
   function dispatchInput(p) {
     dbg.inputs += 1;
@@ -619,9 +632,10 @@ export const SHIM_SOURCE = String.raw`
     // Pointer capture by hand: a game listening on its canvas keeps receiving
     // move/up even when the finger travels outside it, exactly like the native
     // setPointerCapture behaviour games expect.
-    var el = (kind === 'move' || kind === 'up' || kind === 'cancel') && activeTarget ? activeTarget : hit;
-    if (kind === 'down' || kind === 'tap') { activeTarget = hit; activePointerId = pointerId; }
-    if (kind === 'up' || kind === 'cancel') { activeTarget = null; }
+    var held = pointers[pointerId];
+    var el = (kind === 'move' || kind === 'up' || kind === 'cancel') && held && held.target ? held.target : hit;
+    if (kind === 'down' || kind === 'tap') { pointers[pointerId] = { target: hit, x: x, y: y }; }
+    if (kind === 'move' && held) { held.x = x; held.y = y; }
 
     function pointer(type) {
       var ev;
@@ -643,9 +657,13 @@ export const SHIM_SOURCE = String.raw`
         if (!w.Touch || !w.TouchEvent) { return; }
         var t = new w.Touch({ identifier: pointerId, target: el, clientX: x, clientY: y });
         var ended = type === 'touchend' || type === 'touchcancel';
+        // touches is every finger still down, not just this one: a game that walks
+        // e.touches to decide which half of the screen is held needs to see both.
+        var others = liveTouches(pointerId, el);
+        var down = ended ? others : others.concat([t]);
         el.dispatchEvent(new w.TouchEvent(type, {
-          touches: ended ? [] : [t],
-          targetTouches: ended ? [] : [t],
+          touches: down,
+          targetTouches: down.filter(function (o) { return o.target === el; }),
           changedTouches: [t], bubbles: true, cancelable: true
         }));
       } catch (e) {}
@@ -659,9 +677,12 @@ export const SHIM_SOURCE = String.raw`
       touch('touchmove'); pointer('pointermove');
     } else if (kind === 'up') {
       pointer('pointerup'); touch('touchend');
+      delete pointers[pointerId];
     } else if (kind === 'cancel') {
       pointer('pointercancel'); touch('touchcancel');
+      delete pointers[pointerId];
     }
+    if (kind === 'tap') { delete pointers[pointerId]; }
   }
 
   w.addEventListener('message', function (ev) {
