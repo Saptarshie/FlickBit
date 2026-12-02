@@ -1,4 +1,5 @@
 import { PLANNER_SYSTEM_PROMPT } from './prompts';
+import { canonicalRuntimeId } from '@playloop/sdk';
 import type { AiProvider, GameSpec } from './types';
 
 const KNOWN_TEMPLATES = [
@@ -37,10 +38,10 @@ ${preferredTemplateId ? `Preferred base archetype: ${preferredTemplateId}` : ''}
     // and it lifts the ceiling on what a generated game can be. The planner may
     // wave it for games where an engine adds nothing (grid puzzles, memory,
     // turn-based, tap-timing), and invalid answers fall back to the default.
-    // micro and babylon are explicit choices; anything else (including a typo or
-    // a model that invents an engine) falls back to the default.
-    const runtime =
-      parsed.runtime === 'micro' ? 'micro' : parsed.runtime === 'babylon' ? 'babylon' : 'phaser4';
+    // Ask the registry rather than a hand-written ternary: micro and babylon are
+    // explicit choices, `direct-html` is an accepted alias, and a model that invents
+    // an engine still falls back to the default. One place decides what exists.
+    const runtime = canonicalRuntimeId(String(parsed.runtime ?? '')) ?? 'phaser4';
 
     return {
       title: String(parsed.title || 'PlayLoop Game'),

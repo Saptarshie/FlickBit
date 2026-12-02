@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   RUNTIMES,
+  canonicalRuntimeId,
   isRuntimeId,
+  listRuntimes,
   planPrefetch,
   resolveRuntime,
   runtimeFileName,
   runtimeUrl,
+  selectRuntime,
 } from './runtimes';
 
 const SRI = `sha384-${'A'.repeat(64)}`;
@@ -33,10 +36,11 @@ describe('runtime registry', () => {
 
 describe('planPrefetch', () => {
   it('never fetches micro, and skips an engine that is not installed yet', () => {
-    // phaser4 ships today; babylon does not (no build behind it yet).
+    // phaser4 and babylon ship today; ludra does not (no bundled build behind it yet).
     expect(planPrefetch(['micro'])).toEqual([]);
-    expect(planPrefetch(['babylon'])).toEqual([]);
+    expect(planPrefetch(['ludra'])).toEqual([]);
     expect(planPrefetch(['phaser4']).map((r) => r.id)).toEqual(['phaser4']);
+    expect(planPrefetch(['babylon']).map((r) => r.id)).toEqual(['babylon']);
   });
 
   it('dedupes, skips already-loaded engines, and keeps the byte budget', () => {
@@ -45,7 +49,7 @@ describe('planPrefetch', () => {
     try {
       RUNTIMES.babylon = { ...RUNTIMES.babylon, available: true };
 
-      // 500 KB of budget: phaser (346 KB) fits, babylon (1.9 MB) does not.
+      // 500 KB of budget: phaser (344 KB) fits, babylon (944 KB) does not.
       const chosen = planPrefetch(['phaser4', 'phaser4', null, 'micro', 'babylon'], {
         budgetBytes: 500 * 1024,
       });
@@ -55,5 +59,89 @@ describe('planPrefetch', () => {
     } finally {
       Object.assign(RUNTIMES, saved);
     }
+  });
+});
+
+describe('direct-html alias', () => {
+  it('resolves the public name to the historical micro descriptor', () => {
+    expect(canonicalRuntimeId('direct-html')).toBe('micro');
+    expect(resolveRuntime('direct-html').id).toBe('micro');
+    expect(resolveRuntime('micro').id).toBe('micro');
+  });
+
+  it('accepts the alias in a manifest but still rejects anything else', () => {
+    expect(isRuntimeId('direct-html')).toBe(true);
+    expect(isRuntimeId('direct-html@1')).toBe(false);
+    expect(resolveRuntime('php').id).toBe('micro');
+  });
+});
+
+describe('registry reflects what is actually installed', () => {
+  it('lists every runtime exactly once, with canonical ids', () => {
+    const ids = listRuntimes().map((r) => r.id);
+    expect(ids).toEqual(['micro', 'phaser4', 'babylon', 'ludra']);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it('marks babylon available with the size we actually serve', () => {
+    const babylon = RUNTIMES.babylon;
+    expect(babylon.available).toBe(true);
+    expect(babylon.status).toBe('preview');
+    // 944 KB gzip, measured from the published build with the glTF loader.
+    expect(babylon.approxGzipBytes).toBe(944 * 1024);
+    expect(babylon.sizeMeasured).toBe(true);
+  });
+
+  it('keeps ludra experimental and unmeasured until we bundle it', () => {
+    const ludra = RUNTIMES.ludra;
+    expect(ludra.available).toBe(false);
+    expect(ludra.status).toBe('experimental');
+    expect(ludra.engineDelivery).toBe('bundled');
+    expect(ludra.sizeMeasured).toBe(false);
+  });
+});
+
+describe('selectRuntime: policy before opinion', () => {
+  it('picks babylon for a real 3D brief', () => {
+    const choice = selectRuntime({ needs3d: true });
+    expect(choice.id).toBe('babylon');
+    expect(choice.reason).toContain('3D');
+  });
+
+  it('never fakes 3D in 2D when the 3D engine is missing', () => {
+    const saved = { ...RUNTIMES.babylon };
+    try {
+      RUNTIMES.babylon = { ...RUNTIMES.babylon, available: false };
+      const choice = selectRuntime({ needs3d: true });
+      expect(choice.id).toBeNull();
+      expect(choice.reason).toContain('do not fake it in 2D');
+    } finally {
+      RUNTIMES.babylon = saved;
+    }
+  });
+
+  it('keeps a tiny one-screen game on the inlined shim', () => {
+    expect(selectRuntime({ offlineTiny: true, entityCount: 12 }).id).toBe('micro');
+  });
+
+  it('does not send a physics game to the shim even when it is tiny', () => {
+    expect(selectRuntime({ offlineTiny: true, physics: true }).id).toBe('phaser4');
+  });
+
+  it('defaults non-trivial 2D to phaser4 and explains why', () => {
+    expect(selectRuntime({ physics: true }).reason).toContain('physics');
+    expect(selectRuntime({ tilemap: true }).id).toBe('phaser4');
+    expect(selectRuntime({ entityCount: 200 }).id).toBe('phaser4');
+  });
+
+  it('refuses ludra while it is experimental, and says so in the rejected list', () => {
+    const choice = selectRuntime({ deterministicTests: true, physics: true });
+    expect(choice.id).toBe('phaser4');
+    expect(choice.rejected.some((r) => r.id === 'ludra' && /experimental/.test(r.why))).toBe(true);
+  });
+
+  it('explains why babylon is rejected for a 2D brief', () => {
+    const choice = selectRuntime({ physics: true });
+    expect(choice.rejected.some((r) => r.id === 'babylon' && /2D brief/.test(r.why))).toBe(true);
   });
 });

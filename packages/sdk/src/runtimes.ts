@@ -15,7 +15,27 @@
  * artifact (it is ~6 KB and must exist before any game code). It has no file.
  */
 
-export type RuntimeId = 'micro' | 'phaser4' | 'babylon';
+export type RuntimeId = 'micro' | 'phaser4' | 'babylon' | 'ludra';
+
+/**
+ * Public names that are not the historical id.
+ *
+ * `direct-html` is the name creators and new manifests use for the inlined-shim
+ * runtime; `micro` stays the canonical id so every artifact published before the
+ * rename keeps loading. One direction only: a descriptor always reports `micro`.
+ */
+export const RUNTIME_ALIASES: Record<string, RuntimeId> = { 'direct-html': 'micro' };
+
+/** 'stable' ships; 'preview' works but is not recommended; 'experimental' may change. */
+export type RuntimeStatus = 'stable' | 'preview' | 'experimental';
+
+/**
+ * How the engine reaches the player.
+ *  none    - no engine at all (the inlined shim is the platform's, not the game's)
+ *  shared  - one content-addressed file, cached across every game that uses it
+ *  bundled - the engine is inside the artifact, so its bytes count against the game
+ */
+export type EngineDelivery = 'none' | 'shared' | 'bundled';
 
 export type RuntimeDescriptor = {
   id: RuntimeId;
@@ -31,6 +51,10 @@ export type RuntimeDescriptor = {
   capabilities: string[];
   /** Rough compressed size, for prefetch budgeting. */
   approxGzipBytes: number;
+  status: RuntimeStatus;
+  engineDelivery: EngineDelivery;
+  /** False when the byte figure is an estimate rather than a measurement. */
+  sizeMeasured: boolean;
 };
 
 /**
@@ -42,8 +66,11 @@ export const RUNTIMES: Record<RuntimeId, RuntimeDescriptor> = {
     id: 'micro',
     version: '1.0.0',
     available: true,
-    capabilities: ['2d', 'arcade', 'pixels', 'no-assets'],
+    capabilities: ['2d', 'canvas', 'dom', 'arcade', 'no-engine'],
     approxGzipBytes: 0,
+    status: 'stable',
+    engineDelivery: 'none',
+    sizeMeasured: true,
   },
   phaser4: {
     id: 'phaser4',
@@ -58,29 +85,129 @@ export const RUNTIMES: Record<RuntimeId, RuntimeDescriptor> = {
     available: true,
     capabilities: ['2d', 'physics', 'tilemaps', 'particles', 'tweens', 'many-entities'],
     approxGzipBytes: 344 * 1024,
+    status: 'stable',
+    engineDelivery: 'shared',
+    sizeMeasured: true,
   },
   babylon: {
     id: 'babylon',
     version: '9.36.0',
     file: 'babylon',
-    // Babylon.js 9.36 UMD: 8,700 KB raw / 1,881 KB gzip (measured). A
-    // tree-shaken build lands nearer 500-800 KB; this is the ceiling, on
-    // purpose, so the prefetch budget stays honest.
+    // The build we actually serve: 4,000 KB raw / 944 KB gzip including the glTF
+    // loader (measured). The old 1,881 KB figure was the stock UMD bundle we never
+    // shipped; keeping it made every 3D card look twice as expensive as it is, and
+    // prefetch would have declined to warm it.
+    available: true,
+    capabilities: ['3d', 'webgl', 'gltf', 'physics3d', 'camera'],
+    approxGzipBytes: 944 * 1024,
+    status: 'preview',
+    engineDelivery: 'shared',
+    sizeMeasured: true,
+  },
+  ludra: {
+    id: 'ludra',
+    // @ludra/core 0.97.0 ships a `./browser` entry with no dependencies, but the CLI
+    // (check/play/test/review) needs Node and its single-file web export is still on
+    // its roadmap - so we bundle it ourselves before this can be `available`.
+    version: '0.97.0',
     available: false,
-    capabilities: ['3d', 'webgl', 'webgpu', 'physics3d'],
-    approxGzipBytes: 1881 * 1024,
+    capabilities: ['2d', 'deterministic', 'tilemaps', 'physics', 'agent-native', 'headless-tests'],
+    approxGzipBytes: 0,
+    status: 'experimental',
+    engineDelivery: 'bundled',
+    sizeMeasured: false,
   },
 };
 
 export const RUNTIME_IDS = Object.keys(RUNTIMES) as RuntimeId[];
 
 export function isRuntimeId(value: unknown): value is RuntimeId {
-  return typeof value === 'string' && (RUNTIME_IDS as string[]).includes(value);
+  if (typeof value !== 'string') return false;
+  return (RUNTIME_IDS as string[]).includes(value) || value in RUNTIME_ALIASES;
+}
+
+/** `direct-html` -> `micro`; everything else is already canonical. */
+export function canonicalRuntimeId(id: string): RuntimeId | null {
+  if ((RUNTIME_IDS as string[]).includes(id)) return id as RuntimeId;
+  return RUNTIME_ALIASES[id] ?? null;
 }
 
 /** The runtime a manifest asks for, or `micro` when it names none. */
 export function resolveRuntime(id?: string | null): RuntimeDescriptor {
-  return isRuntimeId(id) ? RUNTIMES[id] : RUNTIMES.micro;
+  if (typeof id !== 'string') return RUNTIMES.micro;
+  const canonical = canonicalRuntimeId(id);
+  return canonical ? RUNTIMES[canonical] : RUNTIMES.micro;
+}
+
+export type RuntimeBrief = {
+  /** The game genuinely needs a third dimension. */
+  needs3d?: boolean;
+  physics?: boolean;
+  tilemap?: boolean;
+  /** Rough object count on screen at once. */
+  entityCount?: number;
+  /** The engine's deterministic tests would be the main source of proof. */
+  deterministicTests?: boolean;
+  /** One screen, no scene graph, no physics. */
+  offlineTiny?: boolean;
+};
+
+export type RuntimeChoice = {
+  /** null when the brief cannot be served honestly - never a silent downgrade. */
+  id: RuntimeId | null;
+  reason: string;
+  rejected: Array<{ id: RuntimeId; why: string }>;
+};
+
+/**
+ * Deterministic engine choice, before any model opinion.
+ *
+ * The rules are policy, not a score, because the failures that matter are not
+ * "picked the second-best engine" - they are "asked for 3D, got a fake 3D camera" and
+ * "asked for a tiny puzzle, got 344 KB of engine". Both are gates here.
+ */
+export function selectRuntime(brief: RuntimeBrief): RuntimeChoice {
+  const rejected: Array<{ id: RuntimeId; why: string }> = [];
+  const usable = (id: RuntimeId): boolean => {
+    const descriptor = RUNTIMES[id];
+    if (!descriptor.available) {
+      rejected.push({ id, why: 'not installed (status ' + descriptor.status + ')' });
+      return false;
+    }
+    return true;
+  };
+
+  if (brief.needs3d) {
+    if (usable('babylon')) {
+      return { id: 'babylon', reason: '3D was requested and Babylon is the installed 3D engine', rejected };
+    }
+    return { id: null, reason: '3D was requested but no 3D engine is installed - do not fake it in 2D', rejected };
+  }
+  rejected.push({ id: 'babylon', why: '2D brief: a 3D engine costs 944 KB gzip for no benefit' });
+
+  if (brief.offlineTiny && !brief.physics && !brief.tilemap && (brief.entityCount ?? 0) < 40) {
+    if (usable('micro')) {
+      return { id: 'micro', reason: 'one screen, no physics, few objects - the inlined shim is enough', rejected };
+    }
+  }
+
+  if (brief.deterministicTests && usable('ludra')) {
+    return { id: 'ludra', reason: 'the brief wants provable gameplay and Ludra is installed', rejected };
+  }
+  if (brief.deterministicTests) {
+    rejected.push({ id: 'ludra', why: 'experimental: no bundled single-file build yet' });
+  }
+
+  if (usable('phaser4')) {
+    const why = brief.physics || brief.tilemap ? 'physics or tilemaps are needed' : 'the default for a non-trivial 2D game';
+    return { id: 'phaser4', reason: why, rejected };
+  }
+  return { id: null, reason: 'no 2D engine is installed', rejected };
+}
+
+/** Canonical descriptors for a Studio engine picker. */
+export function listRuntimes(): RuntimeDescriptor[] {
+  return RUNTIME_IDS.map((id) => RUNTIMES[id]);
 }
 
 /** One page of JS for a runtime; `micro` needs none. */
@@ -112,7 +239,10 @@ export function planPrefetch(
   opts: { loaded?: Set<string>; budgetBytes?: number } = {},
 ): RuntimeDescriptor[] {
   const loaded = opts.loaded ?? new Set<string>();
-  const budget = opts.budgetBytes ?? 700 * 1024;
+  // 1,200 KB: room for Phaser (344 KB) or Babylon (944 KB) on its own. It cannot hold
+  // both, which is correct - one card needs one engine, and a 944 KB prefetch that
+  // competes with the card the player is already watching is a regression.
+  const budget = opts.budgetBytes ?? 1200 * 1024;
   const chosen: RuntimeDescriptor[] = [];
   let spent = 0;
   const seen = new Set<string>();

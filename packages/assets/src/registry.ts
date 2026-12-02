@@ -71,7 +71,7 @@ export type AssetRecord = {
   /** Where it belongs in the browse tree, e.g. '2d/characters'. */
   category?: AssetCategory;
   /** Which runtimes can consume it (all of them, today). */
-  runtime: Array<'micro' | 'phaser4' | 'babylon'>;
+  runtime: Array<'micro' | 'phaser4' | 'babylon' | 'ludra'>;
   licence: Licence;
   source: string;
   /** Where the raw file came from, for reproducibility. */

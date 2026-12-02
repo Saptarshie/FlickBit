@@ -97,7 +97,7 @@ export async function ingest(
         bytes: encoded.bytes,
         pixelArt: false,
         category,
-        runtime: ['micro', 'phaser4', 'babylon'],
+        runtime: ['micro', 'phaser4', 'babylon', 'ludra'],
         licence: entry.licence ?? CC0,
         source: entry.source ?? 'starter',
       });
@@ -173,7 +173,7 @@ export async function ingest(
       ...(optimised.height ? { height: optimised.height } : {}),
       pixelArt: optimised.pixelArt,
       category,
-      runtime: ['micro', 'phaser4', 'babylon'],
+      runtime: ['micro', 'phaser4', 'babylon', 'ludra'],
       licence: entry.licence ?? CC0,
       source: entry.source ?? 'starter',
       ...(entry.sourceUrl ? { sourceUrl: entry.sourceUrl } : {}),
