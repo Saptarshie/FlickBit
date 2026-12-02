@@ -7,6 +7,7 @@ import {
   type HostToGuest,
   type InputKind,
   type InputPayload,
+  type KeyPayload,
 } from './protocol';
 
 /** Storage requests reuse the guest-side request type names when proxied. */
@@ -215,6 +216,20 @@ export class GameHost {
       ...(message.pointerId === undefined ? {} : { pointerId: message.pointerId }),
       ...(message.pointerType === undefined ? {} : { pointerType: message.pointerType }),
       buttons: message.buttons ?? (message.kind === 'up' || message.kind === 'cancel' ? 0 : 1),
+    });
+  }
+
+  /**
+   * Replay a keyboard event inside the game. The guest dispatches a real KeyboardEvent, so
+   * a game that already listens on document/window works unchanged on a desktop.
+   */
+  key(payload: KeyPayload): void {
+    this.post('key', {
+      key: String(payload.key ?? ''),
+      code: String(payload.code ?? ''),
+      keyCode: Number(payload.keyCode ?? 0),
+      down: payload.down !== false,
+      repeat: payload.repeat === true,
     });
   }
 

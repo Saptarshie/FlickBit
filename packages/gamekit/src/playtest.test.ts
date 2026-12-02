@@ -12,6 +12,25 @@ import { playtest } from './playtest';
  * one frame and ignores input, and a game that never boots.
  */
 
+function pageWith(controls: string, script: string): string {
+  return [
+    '<!doctype html><html><head>',
+    '<script type="application/json" id="pl-manifest">',
+    JSON.stringify({
+      title: 'Probe',
+      description: 'test fixture',
+      controls,
+      orientation: 'portrait',
+      sdkVersion: 1,
+      tags: ['arcade'],
+      scoring: 'none',
+    }),
+    '</script></head><body><canvas id="c" style="width:100vw;height:100vh"></canvas><script>',
+    script,
+    '</script></body></html>',
+  ].join('');
+}
+
 function page(script: string): string {
   return [
     '<!doctype html><html><head>',
@@ -30,6 +49,60 @@ function page(script: string): string {
     '</script></body></html>',
   ].join('');
 }
+
+// Two fingers, handled correctly: the left half steers, the right half fires, and the
+// joystick keeps working after the firing thumb lifts. This is what Neon Hero does.
+const TWIN_STICK_OK = pageWith(
+  'mixed',
+  `
+  var c = document.getElementById('c'), x = c.getContext('2d');
+  c.width = 390; c.height = 844;
+  var px = 60, py = 500, joy = -1, fire = -1;
+  function render() {
+    x.fillStyle = '#0b1020'; x.fillRect(0, 0, 390, 844);
+    x.fillStyle = '#38bdf8'; x.fillRect(px, py, 34, 34);
+    x.fillStyle = fire >= 0 ? '#f472b6' : '#1f2937'; x.beginPath();
+    x.arc(330, 740, 34, 0, 6.3); x.fill();
+  }
+  render(); PlayLoop.ready();
+  window.addEventListener('pointerdown', function (e) {
+    if (e.clientX < 195) { if (joy === -1) joy = e.pointerId; }
+    else if (fire === -1) fire = e.pointerId;
+  });
+  window.addEventListener('pointermove', function (e) {
+    if (e.pointerId !== joy) return;
+    px = e.clientX - 17; py = e.clientY - 17; render();
+  });
+  window.addEventListener('pointerup', function (e) {
+    if (e.pointerId === joy) joy = -1;
+    if (e.pointerId === fire) { fire = -1; render(); }
+  });
+`,
+);
+
+// The bug: one slot for the whole card. Any finger lifting clears it, so the finger still
+// on the glass is ignored from that moment on. The game looks fine until you tap fire.
+const TWIN_STICK_EVICTING = pageWith(
+  'mixed',
+  `
+  var c = document.getElementById('c'), x = c.getContext('2d');
+  c.width = 390; c.height = 844;
+  var px = 60, py = 500, joy = -1, fire = -1;
+  function render() {
+    x.fillStyle = '#0b1020'; x.fillRect(0, 0, 390, 844);
+    x.fillStyle = '#38bdf8'; x.fillRect(px, py, 34, 34);
+  }
+  render(); PlayLoop.ready();
+  window.addEventListener('pointerdown', function (e) {
+    if (e.clientX < 195) joy = e.pointerId; else fire = e.pointerId;
+  });
+  window.addEventListener('pointermove', function (e) {
+    if (e.pointerId !== joy) return;
+    px = e.clientX - 17; py = e.clientY - 17; render();
+  });
+  window.addEventListener('pointerup', function () { joy = -1; fire = -1; render(); });
+`,
+);
 
 // Frozen: paints a frame, never reacts, reports ready honestly.
 const FROZEN = page(`
@@ -113,6 +186,22 @@ describe('playtest gate', () => {
     const report = await playtest(FROZEN, { browser, taps: 2, scoring: 'none' });
     expect(report.defects.join(' ')).not.toContain('score never moved');
   }, 60_000);
+
+  it('reports two fingers working together', async () => {
+    const report = await playtest(TWIN_STICK_OK, { browser, taps: 2 });
+    expect(report.multiTouch).toEqual({ bothFingersMoved: true, firstFingerSurvivedSecond: true });
+    expect(report.defects).toEqual([]);
+  });
+
+  it('catches a single-slot host bug: the joystick dies when the other finger lifts', async () => {
+    // This is the Neon Hero report, reproduced inside the artifact. Without the probe the
+    // gate passed it: every gesture it sent before used one finger at a time.
+    const report = await playtest(TWIN_STICK_EVICTING, { browser, taps: 2 });
+    expect(report.multiTouch?.bothFingersMoved).toBe(true);
+    expect(report.multiTouch?.firstFingerSurvivedSecond).toBe(false);
+    expect(report.defects.join(' ')).toMatch(/second finger lifted/);
+    expect(report.pass).toBe(false);
+  });
 
   it('passes every shipped micro template', async () => {
     const dir = templatesDir();

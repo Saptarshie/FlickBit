@@ -615,6 +615,38 @@ export const SHIM_SOURCE = String.raw`
     return list;
   }
 
+  /**
+   * Keyboard, replayed as a real KeyboardEvent.
+   *
+   * Desktop players have keys; the host forwards whatever is pressed while the card is
+   * engaged, and a game that already listens on window/document needs no changes. The
+   * physical code travels with the key because games usually switch on the physical key.
+   */
+  function dispatchKey(p) {
+    var type = p.down === false ? 'keyup' : 'keydown';
+    var opts = {
+      key: String(p.key || ''),
+      code: String(p.code || ''),
+      keyCode: Number(p.keyCode) || 0,
+      which: Number(p.keyCode) || 0,
+      repeat: !!p.repeat,
+      bubbles: true,
+      cancelable: true
+    };
+    var doc = w.document;
+    // One dispatch, on the canvas when there is one: the event bubbles through document to
+    // window, so a listener anywhere in the normal path sees it exactly once. Dispatching
+    // on three targets was three events, and a game that counted keydowns fired three times
+    // per press.
+    var target = doc.querySelector('canvas') || doc.activeElement || doc.body;
+    var ev;
+    try { ev = new w.KeyboardEvent(type, opts); }
+    catch (e) { try { ev = new w.Event(type, { bubbles: true, cancelable: true }); } catch (e2) { return; } }
+    try { if (target) target.dispatchEvent(ev); } catch (e3) {}
+    dbg.inputs += 1;
+    syncDbg();
+  }
+
   function dispatchInput(p) {
     dbg.inputs += 1;
     syncDbg();
@@ -724,6 +756,8 @@ export const SHIM_SOURCE = String.raw`
         applyMute();
       } else if (d.type === 'input') {
         dispatchInput(d.payload || {});
+      } else if (d.type === 'key') {
+        dispatchKey(d.payload || {});
       } else if (d.type === 'storage:result') {
         var pend = d.id ? pending[d.id] : null;
         if (pend) {

@@ -48,6 +48,8 @@ export type PlaytestReport = {
   restartWorked: boolean | null;
   /** Did a left-to-right drag change the picture? Null when it was not probed. */
   swipeMoved?: boolean | null;
+  /** Two fingers down: did the second evict the first? */
+  multiTouch?: { bothFingersMoved: boolean; firstFingerSurvivedSecond: boolean } | null;
   errors: string[];
   defects: string[];
   /** Guest→host message types seen, in order — the first thing to look at on failure. */
@@ -123,6 +125,19 @@ const HARNESS = `<!doctype html><meta charset="utf-8">
       { v: 1, src: 'playloop', type: 'input',
         payload: { kind: 'up', x: x, y: y, pointerId: 7, pointerType: 'touch' } }, '*');
   };
+
+  // Two fingers at once. A twin-stick card holds one thumb on the joystick and taps fire
+  // with the other; ids 11 and 12 are distinct on purpose, because the interesting failure
+  // is a host that re-uses one slot and re-tags the first finger as the second.
+  function send(kind, x, y, pointerId) {
+    document.getElementById('f').contentWindow.postMessage(
+      { v: 1, src: 'playloop', type: 'input',
+        payload: { kind: kind, x: x, y: y, pointerId: pointerId, pointerType: 'touch' } }, '*');
+  }
+  window.__mfBegin = function (x1, y1, x2, y2) { send('down', x1, y1, 11); send('down', x2, y2, 12); };
+  window.__mfMove = function (x1, y1, x2, y2) { send('move', x1, y1, 11); send('move', x2, y2, 12); };
+  window.__mfLift2 = function (x2, y2) { send('up', x2, y2, 12); };
+  window.__mfMove1 = function (x1, y1) { send('move', x1, y1, 11); };
 
 </script>`;
 
@@ -242,6 +257,7 @@ export async function playtest(html: string, options: PlaytestOptions = {}): Pro
   let gameOverSeen = false;
   let restartWorked: boolean | null = null;
   let swipeMoved: boolean | null = null;
+  let multiTouch: { bothFingersMoved: boolean; firstFingerSurvivedSecond: boolean } | null = null;
   let ready = false;
   let finalScore: number | null = null;
   let events: string[] = [];
@@ -313,6 +329,43 @@ export async function playtest(html: string, options: PlaytestOptions = {}): Pro
       if (wantsHorizontal && !swipeMoved) {
         defects.push(
           `controls declare "${declared}" but a left-to-right drag changed nothing — horizontal input is not wired`,
+        );
+      }
+    }
+
+    // 1b. Two fingers: the second must not evict the first. Sampling after the second
+    // finger lifts is the point — a single-pointer host goes dead there while the first
+    // finger is still on the glass, which is a platform bug the game cannot fix.
+    if (!gameOverSeen) {
+      const fy = Math.round(viewport.height * 0.62);
+      const lx = Math.round(viewport.width * 0.22);
+      const rx = Math.round(viewport.width * 0.78);
+      await page.evaluate(`window.__mfBegin(${lx}, ${fy}, ${rx}, ${fy})`).catch(() => undefined);
+      await page.waitForTimeout(120);
+      const mfBase = await shot();
+      const mfBoth: Buffer[] = [];
+      for (let step = 1; step <= 3; step += 1) {
+        await page.evaluate(`window.__mfMove(${lx + step * 10}, ${fy - step * 8}, ${rx}, ${fy})`).catch(() => undefined);
+        await page.waitForTimeout(100);
+        mfBoth.push(await shot());
+      }
+      const mfBothMoved = mfBoth.some((f) => !f.equals(mfBase));
+      await page.evaluate(`window.__mfLift2(${rx}, ${fy})`).catch(() => undefined);
+      await page.waitForTimeout(120);
+      const mfAfterLift = await shot();
+      const mfAfterLiftMoved: Buffer[] = [];
+      for (let step = 1; step <= 3; step += 1) {
+        await page.evaluate(`window.__mfMove1(${lx + 30 + step * 10}, ${fy - 24 - step * 8})`).catch(() => undefined);
+        await page.waitForTimeout(100);
+        mfAfterLiftMoved.push(await shot());
+      }
+      const survived = mfAfterLiftMoved.some((f) => !f.equals(mfAfterLift));
+      multiTouch = { bothFingersMoved: mfBothMoved, firstFingerSurvivedSecond: survived };
+
+      const declaredMf = (manifest?.controls ?? '').toLowerCase();
+      if (/joystick|mixed|twin/.test(declaredMf) && mfBothMoved && !survived) {
+        defects.push(
+          'two-finger input: the game stopped responding when the second finger lifted — the first finger is still down, so its moves are being dropped',
         );
       }
     }
@@ -391,6 +444,7 @@ export async function playtest(html: string, options: PlaytestOptions = {}): Pro
     gameOverSeen,
     restartWorked,
     swipeMoved,
+    multiTouch,
     errors,
     httpErrors,
     defects,

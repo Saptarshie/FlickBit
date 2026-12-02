@@ -260,3 +260,25 @@ Two related rules learned the hard way:
 - **WebGL needs screenshots.** `canvas.toDataURL()` is blank unless the game asked
   for `preserveDrawingBuffer`, so the input probe screenshots WebGL canvases
   through the compositor instead (with an iframe fallback and explicit timeout).
+
+## Input, end to end: `pnpm verify:input`
+
+The playtest gate (packages/gamekit/src/playtest.ts) drives an artifact directly, so it can
+prove a *game* handles fingers — including two at once — but it never touches the card that
+hosts it. Everything between the glass and the frame is the platform's, and it needs its own
+check:
+
+    pnpm start              # in one shell
+    pnpm verify:input       # in another
+    PROBE_URL=http://192.168.0.189:3000 pnpm verify:input   # from a LAN address
+
+It asserts, through the real feed card:
+
+  - "Tap to play" is a button and starts the game (a desktop has no other obvious target);
+  - a key press reaches the game exactly once, as one down and one up;
+  - two touches reach the game as two distinct pointer ids, and the finger still held keeps
+    using its own id after the other one lifts.
+
+That last assertion is the one that would have caught the Neon Hero report: the host used a
+single gesture slot, so the joystick was re-tagged as the fire finger and went dead when it
+was lifted.

@@ -294,6 +294,43 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
     return () => window.clearTimeout(timer);
   }, [engaged, card.id, card.versionId]);
 
+  /**
+   * Desktop keys, forwarded to the game that owns this card.
+   *
+   * Only while engaged, and never when the keystroke is aimed at an input or a modifier
+   * combo the browser owns: typing in the comment box with a game running should not make
+   * the character jump. The game gets the same KeyboardEvent it would get natively, so a
+   * card written for a keyboard needs no changes to be playable on a laptop.
+   */
+  useEffect(() => {
+    if (!engaged) return;
+    const isTyping = (target: EventTarget | null) => {
+      const el = target as HTMLElement | null;
+      if (!el || !el.tagName) return false;
+      return /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable === true;
+    };
+    const send = (event: KeyboardEvent, down: boolean) => {
+      if (isTyping(event.target) || event.metaKey || event.ctrlKey || event.altKey) return;
+      // Arrows and space scroll the page behind the card; a game that uses them wins.
+      if (/^(Arrow|Space|Page|Home|End)/.test(event.code ?? '')) event.preventDefault();
+      hostRef.current?.key({
+        key: event.key,
+        code: event.code,
+        keyCode: event.keyCode,
+        down,
+        repeat: event.repeat,
+      });
+    };
+    const onKeyDown = (event: KeyboardEvent) => send(event, true);
+    const onKeyUp = (event: KeyboardEvent) => send(event, false);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [engaged]);
+
   // A finished game must not follow the user back: when the card leaves the
   // live window its iframe unmounts, but state survives, so returning showed a
   // paused "Game over" overlay over a brand-new frame.
