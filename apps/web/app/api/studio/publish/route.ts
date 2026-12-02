@@ -1,3 +1,4 @@
+import { playOriginFor } from '@/lib/play-origin';
 import { z } from 'zod';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -70,7 +71,7 @@ export async function POST(req: Request) {
       forkedFromId: pending.forkedFromId ?? null,
     });
     await clearPendingBuild(sha);
-    const playOrigin = process.env.NEXT_PUBLIC_PLAY_ORIGIN || 'http://localhost:3001';
+    const playOrigin = playOriginFor(req.headers.get('host'));
     return Response.json({
       data: {
         gameId: result.gameId,

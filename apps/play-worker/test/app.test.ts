@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { SHIM_SOURCE } from '@playloop/sdk';
-import { allowedEmbedders, artifactUrl, createApp, injectShim, loadRuntimes } from '../src/app';
+import { allowedEmbedders, artifactUrl, createApp, embeddersForRequest, injectShim, loadRuntimes } from '../src/app';
 
 // frame-ancestors pins who may embed an artifact (see src/app.ts).
 const CSP =
@@ -142,6 +142,29 @@ describe('allowedEmbedders', () => {
     expect(allowedEmbedders({ APP_ORIGIN: 'https://a.example, https://b.example' })).toBe(
       'https://a.example https://b.example',
     );
+  });
+});
+
+describe('embeddersForRequest', () => {
+  it('leaves a deployment alone', () => {
+    expect(embeddersForRequest('play.example.com', 'https://play.example.com')).toBe('https://play.example.com');
+  });
+
+  it('keeps loopback exactly as configured', () => {
+    // Nothing is added for the desktop case: the default already names it, and widening
+    // the header for every local test would hide regressions.
+    expect(embeddersForRequest('127.0.0.1:3001', 'http://localhost:3000')).toBe('http://localhost:3000');
+    expect(embeddersForRequest('localhost:3001', 'http://localhost:3000')).toBe('http://localhost:3000');
+  });
+
+  it('lets a phone on the wifi embed, because that is how a dev box is reached', () => {
+    // The bug this fixes: the app is opened at http://192.168.0.189:3000, which was not
+    // in frame-ancestors, so every game frame on the phone was a chrome-error.
+    expect(embeddersForRequest('192.168.0.189:3001', 'http://localhost:3000')).toBe(
+      'http://localhost:3000 http://192.168.0.189:3000 https://192.168.0.189:3000',
+    );
+    expect(embeddersForRequest('10.0.0.5:3001', 'http://localhost:3000')).toContain('http://10.0.0.5:3000');
+    expect(embeddersForRequest('mbp.local:3001', 'http://localhost:3000')).toContain('http://mbp.local:3000');
   });
 });
 

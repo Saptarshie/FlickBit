@@ -1,3 +1,5 @@
+import { playOriginFromLocation } from './play-origin';
+
 /**
  * Runtime prefetch — "load the engine once", arranged so nobody waits for it.
  *
@@ -28,12 +30,9 @@ const failed = new Set<string>();
 let indexPromise: Promise<RuntimeInfo[]> | null = null;
 
 function sameOriginPlayBase(): string {
-  // The worker is same-origin in dev (`localhost:3001` differs, so the feed
-  // passes its origin through NEXT_PUBLIC_PLAY_ORIGIN).
-  return (
-    process.env.NEXT_PUBLIC_PLAY_ORIGIN ??
-    (typeof window !== 'undefined' ? window.location.origin : '')
-  ).replace(/\/$/, '');
+  // The worker lives on its own port, so this is never window.location.origin: a phone on
+  // the wifi must fetch from 192.168.x.x, never from the phone's own localhost.
+  return playOriginFromLocation();
 }
 
 function connection():

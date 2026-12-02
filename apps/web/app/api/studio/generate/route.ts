@@ -1,3 +1,4 @@
+import { playOriginFor } from '@/lib/play-origin';
 import { z } from 'zod';
 import { NextRequest } from 'next/server';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -295,7 +296,7 @@ export async function POST(req: NextRequest) {
   }
 
   const artifactDir = artifactsDir();
-  const playOrigin = process.env.NEXT_PUBLIC_PLAY_ORIGIN || 'http://localhost:3001';
+  const playOrigin = playOriginFor(req.headers.get('host'));
   const imageDataUrl = await conceptImageDataUrl(body.imageKey ?? undefined);
 
   const encoder = new TextEncoder();

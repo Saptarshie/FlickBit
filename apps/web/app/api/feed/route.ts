@@ -1,3 +1,4 @@
+import { playOriginFor } from '@/lib/play-origin';
 import { randomUUID } from 'node:crypto';
 import { auth } from '../../../auth';
 import { getDb } from '@/lib/db';
@@ -56,8 +57,7 @@ export const GET = wrap(async (req) => {
     const limitParam = searchParams.get('limit');
     const limit = limitParam ? parseInt(limitParam, 10) : 10;
 
-    const playOrigin =
-      process.env.NEXT_PUBLIC_PLAY_ORIGIN || 'http://play.localhost:3001';
+    const playOrigin = playOriginFor(req.headers.get('host'));
 
   const feedPage = await fetchFeedPage(getDb(), {
     userId: userId ?? undefined,

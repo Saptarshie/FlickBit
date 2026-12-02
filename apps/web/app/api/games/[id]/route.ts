@@ -1,3 +1,4 @@
+import { playOriginFor } from '@/lib/play-origin';
 import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import * as schema from '@playloop/db';
@@ -85,7 +86,7 @@ export const GET = wrap<{ id: string }>(async (req, ctx) => {
     forkedFrom = parent ? { id: parent.id, title: parent.title } : { id: row.game.forkedFromGameId, title: 'a game' };
   }
 
-  const playOrigin = process.env.NEXT_PUBLIC_PLAY_ORIGIN || 'http://play.localhost:3001';
+  const playOrigin = playOriginFor(req.headers.get('host'));
 
   return jsonOk({
     game: {

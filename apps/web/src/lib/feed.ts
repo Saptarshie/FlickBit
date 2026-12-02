@@ -9,9 +9,11 @@
  * published or the DB is unreachable, so the UI shows an honest empty state.
  */
 
+import { headers } from 'next/headers';
 import { fetchFeedPage } from '@playloop/recsys';
 import { auth } from '../../auth';
 import { getDb } from './db';
+import { playOriginFor } from './play-origin';
 
 export type GameCard = {
   id: string;
@@ -44,7 +46,16 @@ const PAGE_SIZE = 10;
 
 export async function fetchFeedGames(cursor?: string): Promise<FeedPage> {
   const session = await auth();
-  const playOrigin = process.env.PLAY_ORIGIN ?? 'http://localhost:3001';
+  // The artifact URL must be reachable from the device that asked. A phone on the same
+  // wifi cannot resolve "localhost:3001" — it means the phone. Outside a request (a unit
+  // test, a background job) there is no host to mirror, and localhost is the right guess.
+  let host: string | null = null;
+  try {
+    host = (await headers()).get('host');
+  } catch {
+    host = null;
+  }
+  const playOrigin = playOriginFor(host);
 
   let page;
   try {

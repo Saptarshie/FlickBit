@@ -31,6 +31,41 @@ export function allowedEmbedders(env: Record<string, string | undefined> = proce
 const WEB_ORIGINS = allowedEmbedders();
 
 /**
+ * A private LAN address, i.e. this dev machine reached by another device.
+ * Loopback is excluded on purpose: it is already the default embedder, and letting it
+ * through here would quietly widen the header for the desktop case too.
+ */
+function isLanHost(hostname: string): boolean {
+  if (/^127\./.test(hostname)) return false;
+  if (/^10\./.test(hostname)) return true;
+  if (/^192\.168\./.test(hostname)) return true;
+  if (/^172\.(1[6-9]|2[0-9]|3[01])\./.test(hostname)) return true;
+  return /^[a-z0-9-]+\.local$/i.test(hostname);
+}
+
+/**
+ * Who may embed an artifact, for *this* request.
+ *
+ * The configured app origin is the answer for a deployment. On a dev box the app is
+ * reached at whatever address the machine happens to have — a phone loads
+ * http://192.168.0.189:3000, which is not in the list, so `frame-ancestors` turned every
+ * game frame into a chrome-error on the phone while the desktop was fine. For a private
+ * host we allow that same host on the web port, which is exactly the dev topology and
+ * nothing wider.
+ */
+export function embeddersForRequest(hostHeader: string | undefined, base: string, webPort = 3000): string {
+  const raw = (hostHeader ?? '').trim();
+  const hostname = raw.startsWith('[')
+    ? raw.slice(0, raw.indexOf(']') + 1)
+    : raw.includes(':')
+      ? raw.slice(0, raw.lastIndexOf(':'))
+      : raw;
+  if (!hostname || !isLanHost(hostname)) return base;
+  const extra = [`http://${hostname}:${webPort}`, `https://${hostname}:${webPort}`];
+  return [...new Set([...base.split(' ').filter(Boolean), ...extra])].join(' ');
+}
+
+/**
  * `embedders` exists so tests and benchmarks can mount the worker on an
  * ephemeral port without weakening the production default: the header is still
  * derived from the caller, never from the request.
@@ -167,7 +202,8 @@ export function createApp(opts: { artifactsDir: string; runtimesDir?: string; as
   const runtimesDir = opts.runtimesDir ? path.resolve(opts.runtimesDir) : null;
   const assetsDir = opts.assetsDir ? path.resolve(opts.assetsDir) : null;
   const runtimes = runtimesDir ? loadRuntimes(runtimesDir) : EMPTY_RUNTIMES;
-  const csp = contentSecurityPolicy(opts.embedders ?? WEB_ORIGINS);
+  const embedders = opts.embedders ?? WEB_ORIGINS;
+  const csp = contentSecurityPolicy(embedders);
 
   /** The exact build a game pinned, or the newest one we hold for that engine. */
   function runtimeFor(id: string, version?: string): ServedRuntime | null {
@@ -427,7 +463,10 @@ export function createApp(opts: { artifactsDir: string; runtimesDir?: string; as
 
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Cache-Control', CACHE_CONTROL);
-    res.setHeader('Content-Security-Policy', csp);
+    res.setHeader(
+      'Content-Security-Policy',
+      contentSecurityPolicy(embeddersForRequest(req.headers.host, embedders)),
+    );
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.send(injectShim(html, SHIM_SOURCE, engineSrc));
   });
