@@ -106,16 +106,17 @@ export const RUNTIMES: Record<RuntimeId, RuntimeDescriptor> = {
   },
   ludra: {
     id: 'ludra',
-    // @ludra/core 0.97.0 ships a `./browser` entry with no dependencies, but the CLI
-    // (check/play/test/review) needs Node and its single-file web export is still on
-    // its roadmap - so we bundle it ourselves before this can be `available`.
+    // Packaging is solved: our own esbuild wrapper turns a scene into one inline HTML at
+    // 47 KB gzip for engine + game (spikes/002-ludra-bundle). It stays `available: false`
+    // until the adapter can take a model-authored scene with scripts and assets - a
+    // runtime we can serve but cannot author is not an option the planner may pick.
     version: '0.97.0',
     available: false,
     capabilities: ['2d', 'deterministic', 'tilemaps', 'physics', 'agent-native', 'headless-tests'],
-    approxGzipBytes: 0,
+    approxGzipBytes: 47 * 1024,
     status: 'experimental',
     engineDelivery: 'bundled',
-    sizeMeasured: false,
+    sizeMeasured: true,
   },
 };
 
@@ -250,7 +251,10 @@ export function planPrefetch(
     if (!id || seen.has(id) || loaded.has(id)) continue;
     seen.add(id);
     const descriptor = RUNTIMES[id as RuntimeId];
+    // A bundled engine has no file to fetch: its bytes are the artifact's, already
+    // arriving with the card. Prefetching it would be downloading the game twice.
     if (!descriptor || !descriptor.available || isInlinedRuntime(descriptor)) continue;
+    if (descriptor.engineDelivery === 'bundled') continue;
     if (spent + descriptor.approxGzipBytes > budget) continue;
     spent += descriptor.approxGzipBytes;
     chosen.push(descriptor);

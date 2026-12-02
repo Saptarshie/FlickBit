@@ -92,12 +92,16 @@ describe('registry reflects what is actually installed', () => {
     expect(babylon.sizeMeasured).toBe(true);
   });
 
-  it('keeps ludra experimental and unmeasured until we bundle it', () => {
+  it('keeps ludra unavailable but measured: packaging works, authoring does not', () => {
     const ludra = RUNTIMES.ludra;
+    // Packaging is proven (47 KB gzip for engine + game, spikes/002-ludra-bundle), so the
+    // size is real; the adapter that authors a scene is not built, so the planner may not
+    // pick it yet.
     expect(ludra.available).toBe(false);
     expect(ludra.status).toBe('experimental');
     expect(ludra.engineDelivery).toBe('bundled');
-    expect(ludra.sizeMeasured).toBe(false);
+    expect(ludra.sizeMeasured).toBe(true);
+    expect(ludra.approxGzipBytes).toBe(47 * 1024);
   });
 });
 
