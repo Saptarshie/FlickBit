@@ -1,10 +1,11 @@
 'use client';
 
 import { useInfiniteQuery } from '@tanstack/react-query';
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { fetchFeedGames, type GameCard } from '../lib/feed';
 import { useFeedStore } from '../lib/feed-store';
+import { FocusBall } from './FocusBall';
 import { prefetchRuntimes } from '../lib/runtime-prefetch';
 import GameCardView from './GameCardView';
 import { BottomNav } from './AppNav';
@@ -22,6 +23,7 @@ export default function FeedScreen() {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const cardRefs = useRef<Array<HTMLElement | null>>([]);
   const ratioByIndex = useRef<Map<number, number>>(new Map());
+  const [focusCard, setFocusCard] = useState<string | null>(null);
 
   const activeIndex = useFeedStore((s) => s.activeIndex);
   const muted = useFeedStore((s) => s.muted);
@@ -46,6 +48,8 @@ export default function FeedScreen() {
   const items: GameCard[] = data?.pages.flatMap((p) => p.items) ?? [];
   const nextPageFailed = isFetchNextPageError;
   const itemCount = items.length;
+  const activeId = items[activeIndex]?.id;
+  const focused = Boolean(activeId && focusCard === activeId);
 
   useEffect(() => {
     useFeedStore.getState().setItemCount(itemCount);
@@ -124,7 +128,7 @@ export default function FeedScreen() {
       const clamped = Math.max(0, Math.min(index, Math.max(itemCount - 1, 0)));
       if (clamped !== state.activeIndex) state.setActiveIndex(clamped);
       const el = cardRefs.current[clamped];
-      if (el && containerRef.current) containerRef.current.scrollTo({ top: el.offsetTop, behavior: 'smooth' });
+      if (el && containerRef.current) el.scrollIntoView({ block: 'start', behavior: 'smooth' });
     },
     [itemCount],
   );
@@ -137,7 +141,7 @@ export default function FeedScreen() {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
       // A sheet that is actually OPEN owns the keyboard. Closed sheets stay
       // mounted inside an aria-hidden container, so "does a dialog exist?" is
       // the wrong question — it disabled every shortcut in the feed.
@@ -145,6 +149,12 @@ export default function FeedScreen() {
         (el) => !el.closest('[aria-hidden="true"]'),
       );
       if (sheetOpen) return;
+      if (event.key === 'Escape' && focused) {
+        event.preventDefault();
+        setFocusCard(null);
+        return;
+      }
+      if (event.key !== 'Escape' && (focused || event.defaultPrevented || target?.closest('a, button') || useFeedStore.getState().engagedGameId)) return;
       switch (event.key) {
         case 'ArrowDown':
         case 'PageDown':
@@ -187,17 +197,17 @@ export default function FeedScreen() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [goNext, goPrev, goTo, itemCount]);
+  }, [focused, goNext, goPrev, goTo, itemCount]);
 
   const toggleMute = () => useFeedStore.getState().toggleMuted();
 
   if (isLoading) {
     return (
-      <div style={{ height: '100dvh', display: 'flex', alignItems: 'flex-end', background: '#0b0b10' }}>
+      <div style={{ height: '100dvh', display: 'flex', alignItems: 'flex-end', background: 'var(--fb-bg)' }}>
         <div style={{ padding: '0 16px calc(env(safe-area-inset-bottom, 0px) + 96px)', width: '100%' }}>
-          <div style={{ width: 240, height: 22, borderRadius: 6, background: 'rgba(255,255,255,0.14)' }} />
-          <div style={{ width: '80%', height: 16, borderRadius: 6, background: 'rgba(255,255,255,0.10)', marginTop: 10 }} />
-          <div style={{ width: 180, height: 16, borderRadius: 6, background: 'rgba(255,255,255,0.10)', marginTop: 10 }} />
+          <div style={{ width: 240, height: 22, borderRadius: 6, background: 'var(--fb-raised)' }} />
+          <div style={{ width: '80%', height: 16, borderRadius: 6, background: 'var(--fb-surface)', marginTop: 10 }} />
+          <div style={{ width: 180, height: 16, borderRadius: 6, background: 'var(--fb-surface)', marginTop: 10 }} />
         </div>
       </div>
     );
@@ -205,23 +215,24 @@ export default function FeedScreen() {
 
   if (isError || itemCount === 0) {
     return (
-      <div style={{ height: '100dvh', display: 'grid', placeItems: 'center', background: '#0b0b10', color: '#fff' }}>
+      <div style={{ height: '100dvh', display: 'grid', placeItems: 'center', background: 'var(--fb-bg)', color: 'var(--fb-ink-pure)' }}>
         <div style={{ textAlign: 'center', padding: 24 }}>
           <div style={{ fontSize: 18, fontWeight: 700 }}>{isError ? 'Could not load the feed' : 'No games yet'}</div>
-          <div style={{ opacity: 0.65, fontSize: 14, marginTop: 6 }}>
+          <div style={{ color: 'var(--fb-muted)', fontSize: 14, marginTop: 6 }}>
             {isError ? 'Check the server and try again.' : 'Be the first: create a game in the studio.'}
           </div>
           {isError ? (
             <button
               type="button"
               onClick={() => refetch()}
-              style={{ marginTop: 16, minWidth: 120, minHeight: 48, borderRadius: 24, border: 'none', background: '#fff', color: '#0b0b10', fontSize: 16, fontWeight: 700, cursor: 'pointer' }}
+              className="fb-primary"
+              style={{ marginTop: 16, minWidth: 120, padding: '0 22px', fontSize: 15 }}
             >
               Retry
             </button>
           ) : null}
           <div style={{ marginTop: 12 }}>
-            <Link href="/studio" style={{ color: '#8ab4ff', fontSize: 14 }}>
+            <Link href="/studio" style={{ color: 'var(--fb-accent)', fontSize: 14, textDecoration: 'none' }}>
               Open the studio →
             </Link>
           </div>
@@ -231,65 +242,34 @@ export default function FeedScreen() {
   }
 
   return (
-    <>
-      {/* Transparent top bar over the feed. */}
-      <div
-        style={{
-          position: 'fixed',
-          top: 0,
-          left: 0,
-          right: 0,
-          height: 'calc(44px + env(safe-area-inset-top, 0px))',
-          paddingTop: 'env(safe-area-inset-top, 0px)',
-          paddingLeft: 14,
-          paddingRight: 12,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          zIndex: 30,
-          pointerEvents: 'none',
-        }}
-      >
-        <Link href="/" style={{ color: '#fff', fontWeight: 800, fontSize: 17, textDecoration: 'none', pointerEvents: 'auto', textShadow: '0 1px 4px rgba(0,0,0,0.6)' }}>
-          PlayLoop
-        </Link>
-        <div style={{ display: 'flex', gap: 8, pointerEvents: 'auto' }}>
+    <main className="fb-feed" data-focus={focused}>
+      {/* Platform chrome is removed, rather than made transparent, in focus mode. */}
+      {!focused ? (
+        <header className="fb-feed-top">
+          <Link href="/" className="fb-feed-brand">FlickBit</Link>
+          <span className="fb-kicker fb-feed-label">Arcade / Feed</span>
           <button
             type="button"
             onClick={toggleMute}
             aria-label={muted ? 'Unmute' : 'Mute'}
-            style={{ width: 38, height: 38, borderRadius: 19, border: 'none', background: 'rgba(0,0,0,0.42)', color: '#fff', fontSize: 15, cursor: 'pointer' }}
+            className="fb-mute"
           >
-            {muted ? '🔇' : '🔊'}
+            <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M4 9h4l5-4v14l-5-4H4z" />
+              {muted ? <path d="m17 9 5 6m0-6-5 6" /> : <path d="M17 9a5 5 0 0 1 0 6m2.5-8a8 8 0 0 1 0 10" />}
+            </svg>
           </button>
-          <Link
-            href="/studio"
-            aria-label="Create a game"
-            style={{
-              width: 38,
-              height: 38,
-              borderRadius: 19,
-              background: 'linear-gradient(135deg,#7b5cff,#ff3b8d)',
-              color: '#fff',
-              display: 'grid',
-              placeItems: 'center',
-              fontSize: 22,
-              fontWeight: 700,
-              textDecoration: 'none',
-              lineHeight: '38px',
-            }}
-          >
-            +
-          </Link>
-        </div>
-      </div>
+        </header>
+      ) : null}
+
+      <FocusBall focused={focused} onToggle={() => setFocusCard(focused ? null : activeId ?? null)} />
 
       <div
         ref={containerRef}
         data-testid="feed-scroll"
+        className="fb-feed-scroll"
         style={{
-          height: '100dvh',
-          overflowY: 'scroll',
+          overflowY: focused ? 'hidden' : 'scroll',
           scrollSnapType: 'y mandatory',
           overscrollBehavior: 'none',
           WebkitOverflowScrolling: 'touch',
@@ -303,19 +283,19 @@ export default function FeedScreen() {
               cardRefs.current[index] = el;
             }}
             aria-label={card.title}
+            className="fb-feed-card"
             style={{
-              height: '100dvh',
               scrollSnapAlign: 'start',
               scrollSnapStop: 'always',
               position: 'relative',
               overflow: 'hidden',
-              background: '#0b0b10',
             }}
           >
             <GameCardView
               card={card}
               live={Math.abs(index - activeIndex) <= MOUNT_RADIUS}
               isActive={index === activeIndex}
+              focused={focused && index === activeIndex}
               onNext={goNext}
               onPrev={goPrev}
             />
@@ -325,7 +305,8 @@ export default function FeedScreen() {
         {/* End-of-feed sentinel: fetches the next page, or says you're done. */}
         <section
           aria-label="End of feed"
-          style={{ height: '100dvh', display: 'grid', placeItems: 'center', color: 'rgba(255,255,255,0.7)', background: '#0b0b10' }}
+          className="fb-feed-card"
+          style={{ display: 'grid', placeItems: 'center', color: 'var(--fb-muted)' }}
         >
           <div style={{ textAlign: 'center' }}>
             {hasNextPage ? (
@@ -334,18 +315,19 @@ export default function FeedScreen() {
                   type="button"
                   onClick={() => void fetchNextPage()}
                   disabled={isFetchingNextPage}
-                  style={{ minHeight: 48, padding: '0 22px', borderRadius: 24, border: 'none', background: '#fff', color: '#0b0b10', fontSize: 15, fontWeight: 700, cursor: 'pointer' }}
+                  className="fb-primary"
+                  style={{ minHeight: 48, padding: '0 22px', borderRadius: 12, fontSize: 15 }}
                 >
                   {isFetchingNextPage ? 'Loading…' : nextPageFailed ? 'Retry' : 'Load more'}
                 </button>
                 {nextPageFailed ? (
-                  <p style={{ marginTop: 8, fontSize: 13, color: '#fca5a5' }}>Couldn’t load more games. Check your connection.</p>
+                  <p style={{ marginTop: 8, fontSize: 13, color: 'var(--fb-danger)' }}>Couldn’t load more games. Check your connection.</p>
                 ) : null}
               </>
             ) : (
               <>
                 <div style={{ fontSize: 16, fontWeight: 700 }}>You’re all caught up</div>
-                <Link href="/studio" style={{ display: 'inline-block', marginTop: 12, color: '#8ab4ff', fontSize: 14 }}>
+                <Link href="/studio" style={{ display: 'inline-block', marginTop: 12, color: 'var(--fb-accent)', fontSize: 14, textDecoration: 'none' }}>
                   Create the next one →
                 </Link>
               </>
@@ -354,7 +336,7 @@ export default function FeedScreen() {
         </section>
       </div>
 
-      <BottomNav transparent />
-    </>
+      {!focused ? <BottomNav transparent /> : null}
+    </main>
   );
 }

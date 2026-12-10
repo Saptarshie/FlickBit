@@ -58,7 +58,7 @@ try {
     await page.getByRole('button', { name: 'Check saved attempt' }).click();
     await resume.waitFor();
     const input = page.locator('textarea');
-    const send = page.getByRole('button', { name: /Vibe$/ });
+    const send = page.getByRole('button', { name: 'Build game', exact: true });
     await input.fill('please pick up where you left off');
     await send.click();
     const preview = page.frameLocator(`iframe[src*="${sha}"]:visible`);

@@ -2,8 +2,8 @@
  * Which models the studio may use.
  *
  * One list, one place: the picker reads it, the API validates against it, and a model id
- * the gateway does not serve never reaches a request. (Both of these were checked against
- * the gateway's own /models — a picker full of ids that 404 is worse than no picker.)
+ * the gateway does not serve never reaches a request. The ids were checked against
+ * the gateway's own /models catalog.
  */
 export type StudioModel = {
   id: string;
@@ -15,24 +15,37 @@ export type StudioModel = {
 
 export const STUDIO_MODELS: StudioModel[] = [
   {
+    id: 'nvidia/nemotron-3.5-super-vl:free',
+    label: 'Nemotron 3.5 Super VL (Free)',
+    blurb: 'NVIDIA Nemotron 3.5 multimodal model for coding and visual review.',
+    isDefault: true,
+  },
+  {
     id: 'deepseek/deepseek-v4.1-flash',
     label: 'DeepSeek 4.1 Flash',
     blurb: 'Best code per second. The one that builds whole games.',
-    isDefault: true,
   },
   {
     id: 'z-ai/glm-5.3-flash',
     label: 'GLM 5.3 Flash',
     blurb: 'Cheaper, quick to iterate; good for small mechanics.',
   },
+  {
+    id: 'gpt-6-luna',
+    label: 'GPT-6 Luna',
+    blurb: 'OpenAI model for game builds and refinements.',
+  },
+  {
+    id: 'claude-haiku-5-5',
+    label: 'Claude Haiku 5.5',
+    blurb: 'Anthropic model for game builds and refinements.',
+  },
 ];
 
 /**
  * How hard the model may think before answering.
  *
- * Both studio models accept `reasoning_effort` on this gateway (checked: low/medium/high
- * all return 200); an unknown value is a 400, so the value is validated here and only sent
- * when it is one of these. "default" sends nothing at all and lets the model decide.
+ * Validate `reasoning_effort` against the picker values. "default" sends no override.
  */
 export type ThinkingLevel = 'default' | 'low' | 'medium' | 'high';
 

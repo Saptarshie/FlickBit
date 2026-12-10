@@ -31,6 +31,7 @@ export type GameCard = {
   primaryTag?: string;
   /** Declared input, so the first frame can explain itself. */
   controls?: string;
+  orientation?: 'portrait' | 'landscape' | 'any';
   hint?: string;
   /** Engine the game pins, so the feed can prefetch it before the card arrives. */
   runtime?: string;

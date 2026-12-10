@@ -100,6 +100,7 @@ export async function designGame(
     const raw = await provider.generateText(user, {
       systemPrompt: ART_DIRECTOR_SYSTEM_PROMPT,
       temperature: 0.8,
+      stage: 'design',
       images: imageDataUrl ? [imageDataUrl] : undefined,
     });
 

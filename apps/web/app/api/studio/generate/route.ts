@@ -10,6 +10,7 @@ import path from 'node:path';
 import { resolveViewer, SESSION_STALE } from '@/lib/session';
 import { humanizeDbError } from '@/lib/db-errors';
 import { extractManifest } from '@playloop/gamekit';
+import { PLAYTEST_WORKER_BUDGET_MS } from '@playloop/sdk';
 import { PublishTargetGone, publishArtifact } from '@/lib/publish';
 
 import { getDb } from '@/lib/db';
@@ -22,6 +23,7 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import {
   MockAiProvider,
   checkpointStage,
+  classifyFailureCategory,
   type BuildCheckpoint,
   type AiProvider,
   Trace,
@@ -43,7 +45,7 @@ export const dynamic = 'force-dynamic';
  * QA -> metadata. On a large model that is several minutes, and the runtime gate
  * launches a browser. Node runtime + a generous max duration is required.
  */
-export const maxDuration = 900;
+export const maxDuration = 7200;
 
 const uploadsDir = () => path.join(artifactsDir(), '..', 'uploads');
 
@@ -76,20 +78,30 @@ function bad(code: string, message: string, status: number) {
  * bundle chromium-bidi, so the browser work happens over HTTP instead of being
  * imported here.
  */
+class PlaytestTimeout extends Error {}
+
 async function runWorkerGate<T>(gate: 'smoke' | 'playtest' | 'capture', payload: Record<string, unknown>, signal: AbortSignal): Promise<T> {
   const playOrigin = process.env.PLAY_ORIGIN || 'http://localhost:3001';
   const token = process.env.PLAYLOOP_INTERNAL_TOKEN;
+  const timeout = AbortSignal.timeout(PLAYTEST_WORKER_BUDGET_MS + 30_000);
   try {
     const res = await fetch(`${playOrigin}/internal/${gate}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...(token ? { 'x-internal-token': token } : {}) },
       body: JSON.stringify(payload),
-      signal: AbortSignal.any([signal, AbortSignal.timeout(45_000)]),
+      signal: AbortSignal.any([signal, timeout]),
     });
+    if (res.status === 504) {
+      throw new PlaytestTimeout(`The browser ${gate} timed out while checking the saved draft. Resume build to retry verification.`);
+    }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return (await res.json()) as T;
   } catch (err) {
     signal.throwIfAborted();
+    if (err instanceof PlaytestTimeout) throw err;
+    if (timeout.aborted) {
+      throw new PlaytestTimeout(`The ${gate} worker did not respond in time. Resume build to retry verification.`);
+    }
     console.warn(`[studio] ${gate} unavailable:`, err instanceof Error ? err.message : err);
     throw new Error(`The ${gate} worker is unavailable. Retry once the play service is ready.`);
   }
@@ -165,6 +177,7 @@ export async function POST(req: NextRequest) {
   if (body.threadId && !existingThread) return bad('not_found', 'Chat not found', 404);
   if (body.threadId && body.gameId && existingThread?.gameId !== body.gameId) return bad('conflict', 'This chat is not linked to that game. Reopen the chat and try again.', 409);
   const previous = existingThread ? await latestStudioJob(db, creatorId, existingThread.id) : undefined;
+  const priorSucceededCp = !body.resumeJobId && previous?.status === 'succeeded' ? decodeCheckpoint(previous.studioCheckpoint) : undefined;
   let checkpoint: BuildCheckpoint | undefined;
   if (body.resumeJobId) {
     if (!previous || previous.id !== body.resumeJobId || previous.status === 'succeeded' || !previous.studioRequest) {
@@ -179,7 +192,14 @@ export async function POST(req: NextRequest) {
     if (checkpoint && body.restartFromBrief) return bad('checkpoint_available', 'A checkpoint exists. Resume it instead of rebuilding.', 409);
     const saved = bodySchema.safeParse(previous.studioRequest);
     if (!saved.success) return bad('unreadable_brief', 'The original settings could not be restored.', 409);
-    body = { ...saved.data, threadId: existingThread!.id, resumeJobId: previous.id, restartFromBrief: body.restartFromBrief };
+    body = {
+      ...saved.data,
+      ...(body.model ? { model: body.model } : {}),
+      ...(body.thinking ? { thinking: body.thinking } : {}),
+      threadId: existingThread!.id,
+      resumeJobId: previous.id,
+      restartFromBrief: body.restartFromBrief,
+    };
   } else if (body.restartFromBrief || (previous && previous.status !== 'succeeded')) {
     return bad('resume_required', 'This chat already has an unfinished attempt. Use its recovery action or start a separate brief.', 409);
   }
@@ -304,7 +324,6 @@ export async function POST(req: NextRequest) {
   // to the default rather than being forwarded to the gateway.
   const chosenModel = resolveStudioModel(typeof body.model === 'string' ? body.model : null);
   const effort = resolveThinking(typeof body.thinking === 'string' ? body.thinking : null);
-  const effortOption = effort === 'default' ? {} : { effort };
 
   const artifactDir = artifactsDir();
   const playOrigin = playOriginFor(req.headers.get('host'));
@@ -355,22 +374,66 @@ export async function POST(req: NextRequest) {
     },
   });
 
+  trace.add('trace_start', {
+    schemaVersion: trace.schemaVersion,
+    threadId,
+    jobId: turnJobId,
+    model: chosenModel?.id ?? process.env.LLM_MODEL ?? null,
+    effort,
+    resumedFrom: body.resumeJobId ?? null,
+    restartFromBrief: Boolean(body.restartFromBrief),
+    isEdit: Boolean(baseCode),
+    isRemix: Boolean(forkedFromId),
+    enableSmoke: process.env.PLAYLOOP_SMOKE !== '0' && !process.env.VITEST,
+    enablePlaytest: process.env.PLAYLOOP_PLAYTEST !== '0' && !process.env.VITEST,
+  });
   trace.add('request', { threadId, jobId: turnJobId, resumedFrom: body.resumeJobId, restartFromBrief: body.restartFromBrief,
     enableSmoke: process.env.PLAYLOOP_SMOKE !== '0' && !process.env.VITEST,
     enablePlaytest: process.env.PLAYLOOP_PLAYTEST !== '0' && !process.env.VITEST });
   const cancel = new AbortController();
-  if (req.signal.aborted) cancel.abort();
-  else req.signal.addEventListener('abort', () => cancel.abort(), { once: true });
+  if (req.signal.aborted) {
+    trace.add('cancel_signal', { reason: 'req_already_aborted' });
+    cancel.abort();
+  } else {
+    req.signal.addEventListener('abort', () => {
+      trace.add('cancel_signal', { reason: 'http_req_aborted' });
+      cancel.abort();
+    }, { once: true });
+  }
 
   (async () => {
     try {
       const live = chosenModel ? providerForModel(chosenModel.id) : providerFromEnv();
-      const base = live ?? new MockAiProvider();
+      const base: AiProvider = live ?? new MockAiProvider();
+      const EFFORT_RANK = { low: 1, medium: 2, high: 3 } as const;
+      const stageEffort = (requested?: 'low' | 'medium' | 'high') => {
+        if (effort === 'default') return requested;
+        if (!requested) return effort;
+        return EFFORT_RANK[requested] <= EFFORT_RANK[effort] ? requested : effort;
+      };
       const guarded: AiProvider = {
         generateText: async (prompt, options = {}) => {
           if (cancel.signal.aborted) throw new Error('cancelled by the creator');
-          return base.generateText(prompt, { ...effortOption, ...options, signal: options.signal ? AbortSignal.any([options.signal, cancel.signal]) : cancel.signal });
+          const resolvedEffort = stageEffort(options.effort);
+          return base.generateText(prompt, {
+            ...options,
+            ...(resolvedEffort ? { effort: resolvedEffort } : {}),
+            signal: options.signal ? AbortSignal.any([options.signal, cancel.signal]) : cancel.signal,
+          });
         },
+        ...(base.generateChat
+          ? {
+              generateChat: async (messages, options = {}) => {
+                if (cancel.signal.aborted) throw new Error('cancelled by the creator');
+                const resolvedEffort = stageEffort(options.effort);
+                return base.generateChat!(messages, {
+                  ...options,
+                  ...(resolvedEffort ? { effort: resolvedEffort } : {}),
+                  signal: options.signal ? AbortSignal.any([options.signal, cancel.signal]) : cancel.signal,
+                });
+              },
+            }
+          : {}),
       };
       const provider = tracedProvider(guarded, trace, {
         model: chosenModel?.id ?? process.env.LLM_MODEL,
@@ -413,6 +476,8 @@ export async function POST(req: NextRequest) {
             trace,
             spec: (priorSpec as never) ?? undefined,
             checkpoint,
+            priorVfs: priorSucceededCp?.vfs,
+            priorChatMessages: priorSucceededCp?.chatMessages,
             verificationRevision: process.env.STUDIO_GATE_REVISION,
             saveCheckpoint: async (value) => {
               const [saved] = await db.update(schema.generationJobs).set({ studioCheckpoint: value, stage: checkpointStage(value) })
@@ -431,7 +496,10 @@ export async function POST(req: NextRequest) {
               if (progress.stage !== lastStage) trace.add('stage', { stage: progress.stage });
               lastStage = progress.stage;
               lastProgress = progress;
-              void sendEvent('progress', progress).catch(() => cancel.abort());
+              void sendEvent('progress', progress).catch(() => {
+                trace.add('cancel_signal', { reason: 'sse_write_failed' });
+                cancel.abort();
+              });
             },
           },
           provider,
@@ -496,6 +564,12 @@ export async function POST(req: NextRequest) {
       gameId = published.gameId;
       outcome = 'succeeded';
       trace.add('delivered', { gameId, versionId: published.versionId });
+      trace.summary({
+        outcome: 'succeeded',
+        stage: lastStage,
+        stageTimingsMs: result.timingsMs,
+        extra: { gameId, versionId: published.versionId, bytes: result.bytes, repairsCount: result.repairsCount },
+      });
 
 
       await sendEvent('complete', {
@@ -521,7 +595,14 @@ export async function POST(req: NextRequest) {
         return;
       }
       outcome = cancel.signal.aborted ? 'canceled' : 'failed';
-      trace.add('error', { message: err instanceof Error ? err.message : String(err) });
+      const errText = err instanceof Error ? err.message : String(err);
+      trace.add('error', { message: errText, failureCategory: classifyFailureCategory(errText) });
+      trace.summary({
+        outcome,
+        stage: lastStage,
+        failureCategory: classifyFailureCategory(errText),
+        extra: { threadId, jobId: turnJobId },
+      });
       const raw = err instanceof Error ? err.message : 'Generation failed';
       const message = /Failed query:|violates |invalid input syntax/i.test(raw)
         ? humanizeDbError(err).message

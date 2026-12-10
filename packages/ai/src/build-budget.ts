@@ -1,6 +1,6 @@
 import type { AiProvider, GenerationOptions } from './types';
 
-export const DEFAULT_BUILD_BUDGET_MS = 360_000;
+export const DEFAULT_BUILD_BUDGET_MS = 7_200_000;
 
 export function withSignal<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -19,13 +19,27 @@ export function buildBudget(options: GenerationOptions, provider: AiProvider, st
   const boundedProvider: AiProvider = {
     generateText(prompt, opts) {
       const currentStage = stage();
-      const limit = currentStage === 'generating' ? 170_000 : currentStage === 'repairing' ? 70_000 : 45_000;
+      // const limit = currentStage === 'generating' ? 170_000 : currentStage === 'repairing' ? 70_000 : 45_000;
+      const limit = 900_000;
       const deadline = new AbortController();
       const timeout = setTimeout(() => deadline.abort(new Error(`The model timed out during ${currentStage} after ${limit / 1000}s.`)), limit);
       const callSignal = AbortSignal.any([signal, deadline.signal, ...(opts?.signal ? [opts.signal] : [])]);
-      return withSignal(callSignal, () => provider.generateText(prompt, { ...opts, stage: currentStage, signal: callSignal }))
+      return withSignal(callSignal, () => provider.generateText(prompt, { ...opts, stage: opts?.stage ?? currentStage, signal: callSignal }))
         .finally(() => clearTimeout(timeout));
     },
+    ...(provider.generateChat
+      ? {
+          generateChat(messages, opts) {
+            const currentStage = stage();
+            const limit = 900_000;
+            const deadline = new AbortController();
+            const timeout = setTimeout(() => deadline.abort(new Error(`The model timed out during ${currentStage} after ${limit / 1000}s.`)), limit);
+            const callSignal = AbortSignal.any([signal, deadline.signal, ...(opts?.signal ? [opts.signal] : [])]);
+            return withSignal(callSignal, () => provider.generateChat!(messages, { ...opts, stage: opts?.stage ?? currentStage, signal: callSignal }))
+              .finally(() => clearTimeout(timeout));
+          },
+        }
+      : {}),
   };
   return { signal, provider: boundedProvider, dispose: () => clearTimeout(timer) };
 }

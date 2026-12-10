@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyAnswers, checkBrief, parseBriefCheck } from './brief';
+import { applyAnswers, checkBrief, parseBriefCheck, resolveExistingThreadTurn } from './brief';
 import type { AiProvider } from './types';
 
 describe('parseBriefCheck', () => {
@@ -84,5 +84,26 @@ describe('applyAnswers', () => {
 
   it('returns the prompt untouched when nothing was answered', () => {
     expect(applyAnswers('  make a snake game  ', [])).toBe('make a snake game');
+  });
+});
+
+describe('resolveExistingThreadTurn', () => {
+  const providerReturning = (text: string): AiProvider => ({ async generateText() { return text; } });
+  it('answers read-only questions from VFS without triggering a rebuild', async () => {
+    const res = await resolveExistingThreadTurn(
+      'How long is the dash cooldown?',
+      providerReturning(JSON.stringify({ intent: 'question', answer: 'The dash cooldown is 2s in src/config.js.' })),
+      { vfs: { 'src/config.js': 'export const CFG = { dashCd: 2 };' } },
+    );
+    expect(res).toEqual({ intent: 'question', answer: 'The dash cooldown is 2s in src/config.js.' });
+  });
+
+  it('routes modification requests straight to modify', async () => {
+    const res = await resolveExistingThreadTurn(
+      'Change the dash cooldown to 3 seconds',
+      providerReturning(JSON.stringify({ intent: 'modify' })),
+      { vfs: { 'src/config.js': 'export const CFG = { dashCd: 2 };' } },
+    );
+    expect(res).toEqual({ intent: 'modify' });
   });
 });

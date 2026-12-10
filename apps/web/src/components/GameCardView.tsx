@@ -13,28 +13,30 @@ import { api, RequestError } from '../lib/client-api';
 import CommentsSheet from './CommentsSheet';
 import { chromeBottom } from './AppNav';
 import { artifactSrc } from '../lib/artifact-url';
+import { useFittedViewport } from './useFittedViewport';
 
 type Props = {
   card: GameCard;
   /** True for the active card and its immediate neighbours (iframe allowed). */
   live: boolean;
   isActive: boolean;
+  focused?: boolean;
   onNext: () => void;
   onPrev: () => void;
 };
 
 const RAIL_BUTTON: CSSProperties = {
-  width: 46,
-  height: 46,
-  minWidth: 46,
-  minHeight: 46,
-  borderRadius: 23,
-  border: 'none',
+  width: 48,
+  height: 48,
+  minWidth: 48,
+  minHeight: 48,
+  borderRadius: 12,
+  border: '1px solid var(--fb-game-control-line, #ffffff22)',
   padding: 0,
   display: 'flex',
   alignItems: 'center',
   justifyContent: 'center',
-  background: 'rgba(0,0,0,0.42)',
+  background: 'var(--fb-game-control-bg, #151614d9)',
   color: '#fff',
   cursor: 'pointer',
   backdropFilter: 'blur(6px)',
@@ -81,14 +83,20 @@ const CHROME_TOP = 72;
 /** Width of the right-hand engagement rail, in CSS px. */
 const CHROME_RIGHT = 64;
 
-export default function GameCardView({ card, live, isActive, onNext, onPrev }: Props) {
+export default function GameCardView({ card, live, isActive, focused = false, onNext, onPrev }: Props) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<GameHost | null>(null);
   const isActiveRef = useRef(isActive);
   const cardRef = useRef(card.id);
   const gameOverRef = useRef(false);
+  const focusedRef = useRef(focused);
+  focusedRef.current = focused;
+  const fitted = useFittedViewport(stageRef, card.orientation ?? 'portrait', live);
+  const scaleRef = useRef(fitted.scale);
+  scaleRef.current = fitted.scale;
 
   const [gameOver, setGameOver] = useState(false);
   /** Score reported by the guest's gameOver() — the overlay used to hide it. */
@@ -228,6 +236,19 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
     else host.pause();
   }, []);
 
+  const syncInsets = useCallback(() => {
+    const frame = iframeRef.current;
+    if (!frame) return;
+    // Desktop chrome is beside the game. The mobile focus ball is the only
+    // overlapping control when focused. Neither mode remounts the iframe.
+    const wide = Number.parseFloat(getComputedStyle(frame).getPropertyValue('--fb-nav-width')) > 0;
+    const s = scaleRef.current > 0 ? scaleRef.current : 1;
+    const scaleInset = (px: number) => Math.round(px / s);
+    hostRef.current?.configure({ safeArea: wide ? { top: 0, right: 0, bottom: 0 }
+      : focusedRef.current ? { top: scaleInset(56), right: 0, bottom: 0 }
+      : { top: scaleInset(CHROME_TOP + 8), right: scaleInset(CHROME_RIGHT + 8), bottom: scaleInset(chromeBottom + 12) } });
+  }, []);
+
   // Create/destroy the GameHost with the iframe (only while the card is live).
   useEffect(() => {
     if (!live) return;
@@ -237,19 +258,8 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
     const host = new GameHost(iframe, {
       onReady: () => {
         setLoadIssue(null);
-        // Tell the game which parts of its frame the app itself covers. The
-        // numbers matter: the profile row is ~72px tall and the engagement rail
-        // is ~64px wide, and a HUD drawn under either is simply invisible. This
-        // used to say `top: 12`, which is why a visual sweep found the score
-        // hidden behind the chrome on ten of fifteen games.
-        host.configure({
-          safeArea: {
-            top: CHROME_TOP + 8,
-            right: CHROME_RIGHT + 8,
-            bottom: chromeBottom + 12,
-          },
-          muted: useFeedStore.getState().muted,
-        });
+        syncInsets();
+        host.configure({ muted: useFeedStore.getState().muted });
         syncPlayback();
       },
       onGameOver: (payload: unknown) => {
@@ -276,8 +286,14 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
       host.destroy();
       hostRef.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [live, card.artifactUrl, frameKey]);
+  }, [live, card.artifactUrl, frameKey, syncPlayback, syncInsets]);
+
+  useEffect(() => {
+    if (!live) return;
+    syncInsets();
+    window.addEventListener('resize', syncInsets);
+    return () => window.removeEventListener('resize', syncInsets);
+  }, [live, focused, fitted.scale, syncInsets]);
 
   // Analytics: an impression when the card becomes the active one, a play when
   // the player actually stays in the game for 15 s, and game-over/replay below.
@@ -310,7 +326,8 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
       return /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable === true;
     };
     const send = (event: KeyboardEvent, down: boolean) => {
-      if (isTyping(event.target) || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.defaultPrevented || event.key === 'Escape' || event.key === 'Tab' || isTyping(event.target) || event.metaKey || event.ctrlKey || event.altKey) return;
+      if ((event.key === 'Enter' || event.code === 'Space') && (event.target as HTMLElement | null)?.closest?.('button, a')) return;
       // Arrows and space scroll the page behind the card; a game that uses them wins.
       if (/^(Arrow|Space|Page|Home|End)/.test(event.code ?? '')) event.preventDefault();
       hostRef.current?.key({
@@ -394,8 +411,8 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
       {
         startX: number;
         startY: number;
-        rectLeft: number;
-        rectTop: number;
+        box: { left: number; top: number; scaleX: number; scaleY: number; width: number; height: number };
+        pointerType: 'touch' | 'mouse' | 'pen';
         moved: boolean;
         mode: 'undecided' | 'scroll' | 'game';
       }
@@ -404,11 +421,28 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
   const primaryId = useRef<number | null>(null);
   const lastWheel = useRef(0);
 
-  /** Host viewport -> guest CSS pixels (the frame is rendered 1:1). */
-  const toGuest = (rect: { left: number; top: number }, clientX: number, clientY: number) => ({
-    x: clientX - rect.left,
-    y: clientY - rect.top,
-  });
+  const measureBox = () => {
+    const frame = iframeRef.current;
+    if (!frame) return { left: 0, top: 0, scaleX: 1, scaleY: 1, width: 0, height: 0 };
+    const rect = frame.getBoundingClientRect();
+    const scaleX = rect.width > 0 && frame.clientWidth > 0 ? frame.clientWidth / rect.width : 1;
+    const scaleY = rect.height > 0 && frame.clientHeight > 0 ? frame.clientHeight / rect.height : 1;
+    return { left: rect.left, top: rect.top, scaleX, scaleY, width: frame.clientWidth, height: frame.clientHeight };
+  };
+
+  /** Host viewport -> guest CSS pixels (pinned per pointer from pointerdown). */
+  const toGuest = (
+    box: { left: number; top: number; scaleX: number; scaleY: number; width: number; height: number },
+    clientX: number,
+    clientY: number,
+  ) => {
+    const rawX = (clientX - box.left) * box.scaleX;
+    const rawY = (clientY - box.top) * box.scaleY;
+    return {
+      x: box.width > 1 ? Math.max(0, Math.min(box.width - 1, rawX)) : rawX,
+      y: box.height > 1 ? Math.max(0, Math.min(box.height - 1, rawY)) : rawY,
+    };
+  };
 
   const enterPlay = () => {
     const state = useFeedStore.getState();
@@ -420,64 +454,78 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
 
   const forward = (
     kind: 'down' | 'move' | 'up' | 'cancel' | 'tap',
-    rect: { left: number; top: number },
+    box: { left: number; top: number; scaleX: number; scaleY: number; width: number; height: number },
     clientX: number,
     clientY: number,
     pointerId: number,
+    pointerType: 'touch' | 'mouse' | 'pen' = 'touch',
   ) => {
-    const { x, y } = toGuest(rect, clientX, clientY);
+    const { x, y } = toGuest(box, clientX, clientY);
     const host = hostRef.current;
-    host?.input({ kind, x, y, pointerId, pointerType: 'touch' });
+    host?.input({ kind, x, y, pointerId, pointerType });
     // Dev-only trace: `window.__PLAYLOOP_DEBUG__ = true` keeps a short log of every
     // forwarded pointer, which is how a two-finger bug is told apart from a game bug.
     if (typeof window !== 'undefined' && (window as unknown as { __PLAYLOOP_DEBUG__?: boolean }).__PLAYLOOP_DEBUG__) {
       const w = window as unknown as { __plInputLog?: unknown[] };
       const log = w.__plInputLog ?? (w.__plInputLog = []);
-      log.push({ gameId: card.id, kind, x, y, pointerId, at: Date.now() });
+      log.push({ gameId: card.id, kind, x, y, pointerId, pointerType, at: Date.now() });
       if (log.length > 200) log.splice(0, log.length - 200);
     }
   };
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!isActive) return;
-    const rect = iframeRef.current?.getBoundingClientRect();
-    const box = { left: rect?.left ?? 0, top: rect?.top ?? 0 };
-    const id = event.pointerId || 1;
+    const box = measureBox();
+    const id = event.pointerId ?? 1;
+    const pointerType = event.pointerType === 'mouse' || event.pointerType === 'pen' ? event.pointerType : 'touch';
+    const isEngaged = useFeedStore.getState().engagedGameId === card.id;
+    const isMultiTouch = pointers.current.size >= 1;
+    const gameOwnsPointer = isEngaged || focusedRef.current || isMultiTouch;
+
+    if (gameOwnsPointer && !isEngaged) enterPlay();
+    if (gameOwnsPointer) {
+      // Promote any first finger still waiting on browse-vs-play once a second finger lands.
+      for (const [pid, pending] of pointers.current) {
+        if (pending.mode === 'undecided') {
+          pending.mode = 'game';
+          forward('down', pending.box, pending.startX, pending.startY, pid, pending.pointerType);
+        }
+      }
+    }
 
     pointers.current.set(id, {
       startX: event.clientX,
       startY: event.clientY,
-      rectLeft: box.left,
-      rectTop: box.top,
+      box,
+      pointerType,
       moved: false,
-      mode: engaged ? 'game' : 'undecided',
+      mode: gameOwnsPointer ? 'game' : 'undecided',
     });
-    if (primaryId.current === null || !engaged) primaryId.current = primaryId.current ?? id;
+    if (primaryId.current === null || !isEngaged) primaryId.current = primaryId.current ?? id;
     try {
       event.currentTarget.setPointerCapture(id);
     } catch {
       /* not critical: pointerup still fires on the element */
     }
-    if (engaged) forward('down', box, event.clientX, event.clientY, id);
+    if (gameOwnsPointer) forward('down', box, event.clientX, event.clientY, id, pointerType);
   };
 
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const id = event.pointerId || 1;
+    const id = event.pointerId ?? 1;
     const g = pointers.current.get(id);
     if (!g) return;
     const dx = event.clientX - g.startX;
     const dy = event.clientY - g.startY;
     if (Math.abs(dx) > 6 || Math.abs(dy) > 6) g.moved = true;
-    const box = { left: g.rectLeft, top: g.rectTop };
 
     // Only the pointer that owns the browse decision may turn a drag into a scroll or
     // into the first press of a game; the others are play input from the moment we play.
     if (g.mode === 'undecided') {
-      if (id !== primaryId.current) {
+      if (id !== primaryId.current || useFeedStore.getState().engagedGameId === card.id) {
         g.mode = 'game';
         enterPlay();
-        forward('down', box, g.startX, g.startY, id);
-        forward('move', box, event.clientX, event.clientY, id);
+        forward('down', g.box, g.startX, g.startY, id, g.pointerType);
+        forward('move', g.box, event.clientX, event.clientY, id, g.pointerType);
         return;
       }
       if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx) * 1.15) {
@@ -487,18 +535,17 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
       if (Math.abs(dx) < 6 && Math.abs(dy) < 12) return;
       g.mode = 'game';
       enterPlay();
-      forward('down', box, g.startX, g.startY, id);
+      forward('down', g.box, g.startX, g.startY, id, g.pointerType);
     }
-    if (g.mode === 'game') forward('move', box, event.clientX, event.clientY, id);
+    if (g.mode === 'game') forward('move', g.box, event.clientX, event.clientY, id, g.pointerType);
   };
 
   const endGesture = (event: ReactPointerEvent<HTMLDivElement>, cancelled = false) => {
-    const id = event.pointerId || 1;
+    const id = event.pointerId ?? 1;
     const g = pointers.current.get(id);
     if (!g) return;
     pointers.current.delete(id);
 
-    const box = { left: g.rectLeft, top: g.rectTop };
     try {
       event.currentTarget.releasePointerCapture?.(id);
     } catch {
@@ -506,7 +553,7 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
     }
 
     if (g.mode === 'game') {
-      forward(cancelled ? 'cancel' : 'up', box, event.clientX, event.clientY, id);
+      forward(cancelled ? 'cancel' : 'up', g.box, event.clientX, event.clientY, id, g.pointerType);
       if (pointers.current.size === 0) primaryId.current = null;
       return;
     }
@@ -524,12 +571,13 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
     if (!g.moved && !cancelled) {
       // A tap is a real game input: enter play mode and replay it.
       enterPlay();
-      forward('tap', box, event.clientX, event.clientY, id);
+      forward('tap', g.box, event.clientX, event.clientY, id, g.pointerType);
     }
     if (pointers.current.size === 0) primaryId.current = null;
   };
 
   const onWheel = (event: React.WheelEvent<HTMLDivElement>) => {
+    if (focused) return;
     const now = Date.now();
     if (now - lastWheel.current < WHEEL_COOLDOWN_MS) return;
     if (Math.abs(event.deltaY) < 18) return;
@@ -554,7 +602,7 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
         style={{
           position: 'absolute',
           inset: 0,
-          background: 'linear-gradient(160deg, #17203a 0%, #0b0b10 70%)',
+          background: 'var(--fb-surface)',
           display: 'flex',
           alignItems: 'flex-end',
           padding: '16px 16px calc(env(safe-area-inset-bottom, 0px) + 16px)',
@@ -569,8 +617,8 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
     );
   }
 
-  return (
-    <div style={{ position: 'absolute', inset: 0, background: '#000', userSelect: 'none', WebkitTouchCallout: 'none' }}>
+  const stage = (
+    <>
       {/* Backdrop behind the iframe: until the game paints you see its cover,
           never a black void. */}
       <div
@@ -578,7 +626,7 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
         style={{
           position: 'absolute',
           inset: 0,
-          background: 'radial-gradient(120% 80% at 50% 0%, #1d2547 0%, #0b0b10 68%)',
+          background: 'var(--fb-surface)',
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'center',
@@ -600,12 +648,13 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
         sandbox="allow-scripts"
         allow="autoplay; fullscreen; gamepad; accelerometer; gyroscope"
         referrerPolicy="no-referrer"
-        style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', border: 'none', pointerEvents: 'none' }}
+        style={{ ...fitted.style, border: 'none', pointerEvents: 'none' }}
       />
 
       {/* Gesture layer sits above the poster so scroll works immediately; taps
           enter play mode and are replayed inside the sandboxed game. */}
       <div
+        data-testid="game-input"
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={(e) => endGesture(e)}
@@ -613,12 +662,17 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
         onWheel={onWheel}
         style={{ position: 'absolute', inset: 0, zIndex: 2, touchAction: 'none' }}
       />
+    </>
+  );
 
+  const info = !focused && (
+    <>
       {/* Play state chip: while browsing a game is loaded but paused, so it
           cannot burn a life before the viewer engages; in play mode it shows
           that the game owns touch and how to get back to browsing. */}
       {isActive && !gameOver ? (
         <div
+          className="fb-game-state" data-playing={engaged}
           style={{
             position: 'absolute',
             top: 'calc(env(safe-area-inset-top, 0px) + 12px)',
@@ -650,6 +704,7 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
               type="button"
               onClick={enterPlay}
               aria-label={`Play ${card.title}`}
+              className="fb-play-button"
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -720,10 +775,10 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
               border: 'none',
               borderRadius: 999,
               padding: '4px 10px',
-              background: 'linear-gradient(135deg,#7b5cff,#ff3b8d)',
-              color: '#fff',
+              background: 'var(--fb-accent)',
+              color: 'var(--fb-dark)',
               fontSize: 12,
-              fontWeight: 700,
+              fontWeight: 750,
               cursor: 'pointer',
             }}
           >
@@ -734,6 +789,7 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
 
       {/* Creator row + follow, top of the card. */}
       <div
+        className="fb-game-creator"
         style={{
           position: 'absolute',
           top: 'calc(env(safe-area-inset-top, 0px) + 54px)',
@@ -747,11 +803,12 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
         }}
       >
         <div
+          className="fb-game-avatar"
           style={{
             width: 32,
             height: 32,
             borderRadius: 16,
-            background: 'linear-gradient(135deg,#7b5cff,#ff3b8d)',
+            background: 'var(--fb-accent)', color: '#171a10',
             display: 'grid',
             placeItems: 'center',
             fontWeight: 700,
@@ -789,6 +846,7 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
 
       {/* Title / description / tags — clear of the bottom nav. */}
       <div
+        className="fb-game-meta"
         style={{
           position: 'absolute',
           left: 'calc(env(safe-area-inset-left, 0px) + 12px)',
@@ -808,6 +866,7 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
           that starts the game. */}
       {isActive && !engaged && !gameOver ? (
         <div
+          className="fb-game-legend"
           aria-live="polite"
           style={{
             pointerEvents: 'none',
@@ -833,8 +892,9 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
       ) : null}
 
 
-        <div style={{ fontSize: 17, fontWeight: 700 }}>{card.title}</div>
+        <h2 className="fb-game-title">{card.title}</h2>
         <div
+          className="fb-game-desc"
           style={{
             fontSize: 13,
             opacity: 0.9,
@@ -848,11 +908,12 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
         >
           {card.description}
         </div>
-        {card.forkedFrom ? <div style={{ fontSize: 11, opacity: 0.75, marginTop: 4 }}>🔁 remix of {card.forkedFrom.title}</div> : null}
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+        {card.forkedFrom ? <div className="fb-game-fork" style={{ fontSize: 11, opacity: 0.75, marginTop: 4 }}>🔁 remix of {card.forkedFrom.title}</div> : null}
+        <div className="fb-game-tags" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
           {card.tags.slice(0, 3).map((tag) => (
             <Link
               key={tag}
+              className="fb-game-tag"
               href={`/t/${encodeURIComponent(tag)}`}
               style={{ fontSize: 11, background: 'rgba(255,255,255,0.18)', borderRadius: 999, padding: '3px 9px', color: '#fff', textDecoration: 'none', pointerEvents: 'auto' }}
             >
@@ -864,6 +925,7 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
 
       {/* Right rail: thumb zone. */}
       <div
+        className="fb-game-rail"
         style={{
           position: 'absolute',
           right: 'calc(env(safe-area-inset-right, 0px) + 8px)',
@@ -876,7 +938,7 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
         }}
       >
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}>
-          <button type="button" aria-label="Like" aria-pressed={liked} onClick={toggleLike} style={{ ...RAIL_BUTTON, color: liked ? '#ff4b6e' : '#fff' }}>
+          <button type="button" aria-label="Like" aria-pressed={liked} onClick={toggleLike} style={{ ...RAIL_BUTTON, color: liked ? 'var(--fb-pink)' : '#fff' }}>
             <Icon path={ICONS.heart} filled={liked} />
           </button>
           <div style={RAIL_LABEL}>{likeCount}</div>
@@ -890,7 +952,7 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2 }}>
-          <button type="button" aria-label="Save" aria-pressed={saved} onClick={toggleSave} style={{ ...RAIL_BUTTON, color: saved ? '#ffd166' : '#fff' }}>
+          <button type="button" aria-label="Save" aria-pressed={saved} onClick={toggleSave} style={{ ...RAIL_BUTTON, color: saved ? 'var(--fb-amber)' : '#fff' }}>
             <Icon path={ICONS.bookmark} filled={saved} />
           </button>
           <div style={RAIL_LABEL}>{card.counts.saves + (saved && !card.viewer.saved ? 1 : 0)}</div>
@@ -934,7 +996,14 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
           {toast}
         </div>
       ) : null}
+    </>
+  );
 
+  return (
+    <div className="fb-game-card" data-orientation={card.orientation ?? 'portrait'} style={{ position: 'absolute', inset: 0, userSelect: 'none', WebkitTouchCallout: 'none' }}>
+      <div className="fb-game-well">
+        <div ref={stageRef} className="fb-game-stage">
+          {stage}
       {/* Non-blocking status chip with Retry — never auto-skips. */}
       {loadIssue ? (
         <div
@@ -954,7 +1023,7 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
           <button
             type="button"
             onClick={retryFrame}
-            style={{ border: 'none', borderRadius: 8, padding: '6px 10px', fontSize: 12, fontWeight: 700, background: '#fff', color: '#0b0b10', cursor: 'pointer' }}
+            style={{ border: 'none', borderRadius: 8, padding: '6px 12px', fontSize: 12, fontWeight: 750, background: 'var(--fb-accent)', color: 'var(--fb-dark)', cursor: 'pointer' }}
           >
             Retry
           </button>
@@ -991,17 +1060,17 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
               useFeedStore.getState().setPlaying(true);
               setFrameKey((k) => k + 1);
             }}
-            style={{ ...RAIL_BUTTON, width: 150, height: 48, borderRadius: 24, fontSize: 16, fontWeight: 700, background: '#fff', color: '#0b0b10', gap: 8 }}
+            style={{ ...RAIL_BUTTON, width: 150, height: 48, borderRadius: 12, border: 'none', fontSize: 16, fontWeight: 750, background: 'var(--fb-accent)', color: 'var(--fb-dark)', gap: 8 }}
           >
             <Icon path={ICONS.replay} filled /> Replay
           </button>
-          <button
+          {!focused ? <button
             type="button"
             onClick={onNext}
             style={{ ...RAIL_BUTTON, width: 150, height: 48, borderRadius: 24, fontSize: 16, fontWeight: 700, background: 'rgba(255,255,255,0.2)', color: '#fff', gap: 8 }}
           >
             Next <Icon path={ICONS.chevronDown} />
-          </button>
+          </button> : null}
         </div>
       ) : !isPlaying ? (
         <button
@@ -1018,8 +1087,11 @@ export default function GameCardView({ card, live, isActive, onNext, onPrev }: P
           </div>
         </button>
       ) : null}
+        </div>
+      </div>
+      <div className="fb-game-info">{info}</div>
 
-      <CommentsSheet gameId={card.id} open={commentsOpen} onClose={() => setCommentsOpen(false)} onCountChange={setCommentCount} />
+      <CommentsSheet gameId={card.id} open={!focused && commentsOpen} onClose={() => setCommentsOpen(false)} onCountChange={setCommentCount} />
     </div>
   );
 }

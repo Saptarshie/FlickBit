@@ -1,8 +1,8 @@
 import { ProfileScreen } from '@/components/ProfileScreen';
 
 export const metadata = {
-  title: 'Creator — PlayLoop',
-  description: 'Creator profile on PlayLoop',
+  title: 'Creator — FlickBit',
+  description: 'Creator profile on FlickBit',
 };
 
 export default async function ProfilePage({

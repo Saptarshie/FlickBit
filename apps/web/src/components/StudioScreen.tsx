@@ -7,6 +7,8 @@ import { SHIM_VERSION } from '@playloop/sdk';
 import { artifactSrc } from '@/lib/artifact-url';
 import { STUDIO_MODELS, THINKING_LEVELS, defaultModelId, resolveThinking, type ThinkingLevel } from '@/lib/studio-models';
 import { StudioChatMenu } from './StudioChatMenu';
+import { BottomNav } from './AppNav';
+import { useFittedViewport } from './useFittedViewport';
 
 type Turn = {
   id: string;
@@ -31,7 +33,7 @@ type RestoredThread = {
   threadId: string;
   game: { id: string; title: string; tags: string[]; publishedVersionId: string | null } | null;
   messages: Array<Turn & { details: (BuildBrief & { questions: Question[] }) | null }>;
-  versions: Array<{ id: string; versionNo: number; artifactUrl: string }>;
+  versions: Array<{ id: string; versionNo: number; artifactUrl: string; orientation?: string }>;
   lastBuild: BuildRecovery | null;
   nextPage: number | null;
 };
@@ -62,13 +64,13 @@ const EXAMPLES = [
 
 const TEMPLATES = [
   { id: '', name: 'Auto' },
-  { id: 'tap-runner', name: '🏃 Runner' },
-  { id: 'flappy', name: '🪶 Flappy' },
-  { id: 'snake', name: '🐍 Snake' },
-  { id: 'brick-breaker', name: '🧱 Bricks' },
-  { id: 'match-3', name: '💎 Match-3' },
-  { id: 'shooter', name: '🚀 Shooter' },
-  { id: 'physics-toss', name: '🎯 Toss' },
+  { id: 'tap-runner', name: 'Runner' },
+  { id: 'flappy', name: 'Flappy' },
+  { id: 'snake', name: 'Snake' },
+  { id: 'brick-breaker', name: 'Bricks' },
+  { id: 'match-3', name: 'Match-3' },
+  { id: 'shooter', name: 'Shooter' },
+  { id: 'physics-toss', name: 'Toss' },
 ];
 
 /**
@@ -115,6 +117,7 @@ export function StudioScreen() {
   const [retrying, setRetrying] = useState(false);
 
   const [artifactUrl, setArtifactUrl] = useState<string | null>(null);
+  const [previewOrientation, setPreviewOrientation] = useState('portrait');
   const [title, setTitle] = useState('');
   const [tags, setTags] = useState('');
   const [versionNo, setVersionNo] = useState(1);
@@ -132,7 +135,10 @@ export function StudioScreen() {
   const [remixTitle, setRemixTitle] = useState<string | null>(null);
 
   const threadRef = useRef<HTMLDivElement | null>(null);
+  const previewFrameRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const [previewCollapsed, setPreviewCollapsed] = useState(false);
+  const fittedPreview = useFittedViewport(previewFrameRef, previewOrientation, Boolean(artifactUrl));
 
   const rememberThread = (id: string) => {
     setThreadId(id);
@@ -163,6 +169,7 @@ export function StudioScreen() {
       if (data.game) {
         const version = data.versions.find((v) => v.id === data.game?.publishedVersionId) ?? data.versions[0];
         setArtifactUrl(version?.artifactUrl ?? null);
+        setPreviewOrientation(version?.orientation ?? 'portrait');
         setVersionNo(version?.versionNo ?? 1);
         setTitle(data.game.title);
         setTags(data.game.tags.join(', '));
@@ -307,7 +314,7 @@ export function StudioScreen() {
         throw new Error(error?.error?.message ?? `Could not check the brief (${res.status}).`);
       }
       const body = (await res.json()) as { ready: boolean; questions: Question[]; threadId?: string;
-        recovery?: BuildRecovery; resumeJobId?: string };
+        recovery?: BuildRecovery; resumeJobId?: string; directReply?: string };
       if (controller.signal.aborted) return;
       if (body.threadId) {
         attempt.threadId = body.threadId;
@@ -320,6 +327,13 @@ export function StudioScreen() {
         } else if (body.recovery.resumeStage && !body.recovery.error?.pendingSha) {
           setErrorMsg('Use Resume build to continue without changes. For a different brief, open a new chat.');
         }
+      } else if (body.directReply) {
+        setTurns((prev) => [
+          ...prev,
+          { id: `ask-${Date.now()}`, role: 'user', content: asked },
+          { id: `ans-${Date.now()}`, role: 'assistant', content: body.directReply! },
+        ]);
+        setPrompt('');
       } else if (!body.ready && body.questions?.length > 0) {
         setClarifying(attempt);
         setQuestions(body.questions);
@@ -351,7 +365,8 @@ export function StudioScreen() {
       templateId: attempt.templateId === undefined ? templateId || null : attempt.templateId,
       imageKey: attempt.imageKey === undefined ? imageKey : attempt.imageKey,
       forkedFromId: gameId ? null : attempt.forkedFromId === undefined ? remixId : attempt.forkedFromId,
-      model: attempt.model ?? model, thinking: attempt.thinking ?? thinking };
+      model: attempt.resumeJobId ? model : (attempt.model ?? model),
+      thinking: attempt.resumeJobId ? thinking : (attempt.thinking ?? thinking) };
     const controller = new AbortController();
     abortRef.current = controller;
     setIsGenerating(true);
@@ -373,6 +388,7 @@ export function StudioScreen() {
     if (!attempt.resumeJobId) setTurns((prev) => [...prev, userTurn]);
     setPrompt('');
     let currentJobId: string | undefined;
+    let staleStream = false;
 
     try {
       const res = await fetch('/api/studio/generate', {
@@ -394,8 +410,26 @@ export function StudioScreen() {
       const decoder = new TextDecoder();
       let buffer = '';
 
+      const readWithWatchdog = async () => {
+        // Server emits SSE progress/heartbeat every 5s; >45s of silence indicates a dropped/half-open socket.
+        let timeoutId: number | undefined;
+        try {
+          return await Promise.race([
+            reader.read(),
+            new Promise<never>((_resolve, reject) => {
+              timeoutId = window.setTimeout(() => {
+                staleStream = true;
+                reject(new Error('Build stream stalled without heartbeat for 45s.'));
+              }, 45_000);
+            }),
+          ]);
+        } finally {
+          if (timeoutId !== undefined) window.clearTimeout(timeoutId);
+        }
+      };
+
       while (true) {
-        const { done, value } = await reader.read();
+        const { done, value } = await readWithWatchdog();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
         const blocks = buffer.split('\n\n');
@@ -419,6 +453,8 @@ export function StudioScreen() {
             if (data.threadId) rememberThread(data.threadId);
             setGameId(data.gameId);
             setArtifactUrl(data.artifactUrl);
+            setPreviewOrientation(data.metadata.orientation ?? 'portrait');
+            setPreviewCollapsed(false);
             setTitle(data.metadata.title);
             setTags(data.metadata.tags.join(', '));
             setVersionNo(data.versionNo ?? 1);
@@ -458,6 +494,37 @@ export function StudioScreen() {
       throw new Error('The build stream ended before a result arrived. Check the saved attempt before retrying.');
     } catch (err) {
       setFailedBrief(request);
+      if (staleStream && request.threadId) {
+        try {
+          controller.abort();
+        } catch { /* ignore */ }
+        // Poll thread recovery status rather than freezing UI forever on a half-open socket.
+        const pollThreadId = request.threadId;
+        for (let poll = 0; poll < 90; poll += 1) {
+          setStage({ stage: 'resuming', message: 'Connection dropped — checking saved build on server…' });
+          try {
+            const tRes = await fetch(`/api/studio/thread?threadId=${encodeURIComponent(pollThreadId)}`, { cache: 'no-store' });
+            if (tRes.ok) {
+              const { data } = await tRes.json() as { data: { game?: { id: string } | null; lastBuild?: BuildRecovery | null } };
+              if (data.game && !data.lastBuild?.active) {
+                window.location.assign(`/studio?thread=${encodeURIComponent(pollThreadId)}`);
+                return;
+              }
+              if (data.lastBuild && !data.lastBuild.active) {
+                restoreRecovery(data.lastBuild, pollThreadId);
+                setErrorMsg(data.lastBuild.error?.message ?? 'Stream disconnected after saving progress. Click Resume build to continue.');
+                return;
+              }
+            }
+          } catch {
+            /* retry poll */
+          }
+          await new Promise((r) => window.setTimeout(r, 4_000));
+        }
+        setNeedsCheck(true);
+        setErrorMsg('Lost live connection to the build stream. Use Check saved attempt to refresh status.');
+        return;
+      }
       if (controller.signal.aborted) {
         // Stopping is a normal outcome, not a failure: say so, and never leave the turn
         // list looking like the build simply vanished.
@@ -502,7 +569,7 @@ export function StudioScreen() {
         body: JSON.stringify(publishRetry),
       });
       const body = (await res.json()) as
-        | { data: { gameId: string; threadId?: string | null; versionNo: number; artifactUrl: string } }
+        | { data: { gameId: string; threadId?: string | null; versionNo: number; artifactUrl: string; orientation?: string } }
         | { error: { message: string; retryable?: boolean } };
       if (!res.ok || !('data' in body)) {
         const failure = 'error' in body ? body.error : { message: 'Publishing failed again.' };
@@ -513,6 +580,8 @@ export function StudioScreen() {
       if (body.data.threadId) rememberThread(body.data.threadId);
       setVersionNo(body.data.versionNo);
       setArtifactUrl(body.data.artifactUrl);
+      setPreviewOrientation(body.data.orientation ?? 'portrait');
+      setPreviewCollapsed(false);
       setFailedBrief(null);
       setRecovery(null);
       setPublishRetry(null);
@@ -568,47 +637,51 @@ export function StudioScreen() {
     : prompt.trim().length > 0);
 
   return (
-    <main className="flex h-[100dvh] flex-col bg-neutral-950 text-white lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(380px,44%)] lg:grid-rows-[auto_minmax(0,1fr)]">
-      <div className="flex min-h-0 flex-col lg:row-span-2 lg:border-r lg:border-neutral-800">
+    <main className="fb-studio">
+      <div className="fb-studio-chat">
       <header
-        className="flex items-center justify-between border-b border-neutral-800 px-4"
+        className="fb-studio-header flex items-center justify-between gap-2 px-3 sm:px-4"
         style={{ paddingTop: 'env(safe-area-inset-top, 0px)', minHeight: 'calc(env(safe-area-inset-top, 0px) + 52px)' }}
       >
-        <Link href="/" className="text-sm text-neutral-400 hover:text-white">
+        <Link href="/" aria-label="Back to feed" className="fb-quiet-button shrink-0 px-2.5 text-sm">
           ←
         </Link>
-        <div className="text-center">
-          <div className="text-sm font-semibold">Vibecode Studio</div>
-          <div className="text-[10px] text-neutral-500">
+        <div className="min-w-0 flex-1">
+          <div className="fb-studio-name truncate">Vibecode Studio</div>
+          <div className="truncate text-[10px] text-[var(--fb-muted)]">
             {gameId ? `chat · v${versionNo}` : threadId ? 'saved chat' : 'new chat'}
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5">
           <StudioChatMenu threadId={threadId} disabled={isGenerating || checking || retrying || uploading} />
-          <button type="button" onClick={() => setShowDetails((v) => !v)} disabled={!design && !smoke && !review}
-            className="text-xs text-neutral-400 hover:text-white disabled:opacity-30">team</button>
+          <button
+            type="button"
+            onClick={() => setShowDetails((v) => !v)}
+            disabled={!design && !smoke && !review}
+            aria-expanded={showDetails}
+            className="fb-quiet-button disabled:opacity-35"
+          >
+            Build report
+          </button>
         </div>
       </header>
 
       {/* Conversation */}
-      <div ref={threadRef} className="flex-1 overflow-y-auto px-4 py-3">
-        {loadingThread ? <p role="status" className="py-4 text-sm text-neutral-400">Opening chat…</p> : historyError ? (
+      <div ref={threadRef} className="fb-studio-thread overflow-y-auto px-3 py-4 sm:px-4 sm:py-5">
+        {loadingThread ? <p role="status" className="py-4 text-sm text-[var(--fb-muted)]">Opening chat…</p> : historyError ? (
           <p role="alert" className="py-4 text-sm text-red-300">{historyError}</p>
         ) : turns.length === 0 ? (
-          <div className="mx-auto max-w-sm py-8 text-center">
-            <div className="mb-2 text-3xl">✨</div>
-            <h1 className="text-base font-semibold">Describe a game</h1>
-            <p className="mt-1 text-xs leading-relaxed text-neutral-400">
-              A planner, an art director, a coder and a QA critic build it together. Then keep talking: every
-              message is a follow-up on the same build.
-            </p>
+          <div className="fb-studio-empty mx-auto max-w-lg py-6 sm:py-8">
+            <p className="fb-kicker">New project</p>
+            <h1>What will players do?</h1>
+            <p className="mt-2 text-sm leading-relaxed text-[var(--fb-muted)]">Start with a mechanic, a goal and the controls. Play the first build, then refine it here.</p>
             <div className="mt-4 space-y-2">
               {EXAMPLES.map((idea) => (
                 <button
                   key={idea}
                   type="button"
                   onClick={() => setPrompt(idea)}
-                  className="w-full rounded-lg border border-neutral-800 bg-neutral-900/60 px-3 py-2 text-left text-[11px] text-neutral-300 hover:border-indigo-500/60 hover:text-white"
+                  className="fb-studio-example w-full px-3 py-2 text-left text-xs"
                 >
                   {idea}
                 </button>
@@ -618,14 +691,14 @@ export function StudioScreen() {
         ) : (
           <div className="mx-auto max-w-lg space-y-2">
             {olderTurns !== null ? <button type="button" onClick={() => void loadOlderTurns()} disabled={loadingOlder}
-              className="min-h-11 text-xs text-indigo-300">{loadingOlder ? 'Loading…' : 'Load older messages'}</button> : null}
+              className="min-h-11 text-xs font-medium text-[var(--fb-accent)] hover:underline">{loadingOlder ? 'Loading…' : 'Load older messages'}</button> : null}
             {turns.map((turn) => (
               <div
                 key={turn.id}
                 className={
                   turn.role === 'user'
-                    ? 'ml-8 rounded-2xl rounded-br-sm bg-indigo-600/25 px-3 py-2 text-sm'
-                    : 'mr-8 rounded-2xl rounded-bl-sm bg-neutral-800/70 px-3 py-2 text-sm text-neutral-200'
+                    ? 'fb-turn fb-turn-user ml-6 px-3.5 py-2.5 text-sm sm:ml-8 sm:px-4 sm:py-3'
+                    : 'fb-turn mr-6 px-3.5 py-2.5 text-sm sm:mr-8 sm:px-4 sm:py-3'
                 }
               >
                 {turn.imagePreview ? (
@@ -633,7 +706,7 @@ export function StudioScreen() {
                   <img
                     src={turn.imagePreview}
                     alt="concept reference"
-                    className="mb-2 h-20 w-20 rounded-lg object-cover"
+                    className="mb-2 h-20 w-20 rounded-lg border border-[var(--fb-line)] object-cover"
                   />
                 ) : null}
                 {turn.content}
@@ -643,16 +716,16 @@ export function StudioScreen() {
         )}
 
         {isGenerating ? (
-          <div className="mx-auto mt-3 max-w-lg rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-3 py-2">
-            <div className="flex items-center gap-2 text-xs text-indigo-200">
-              <span className="h-2 w-2 animate-pulse rounded-full bg-indigo-400" />
-              <span className="font-semibold capitalize">{stage?.stage ?? 'working'}</span>
-              <span className="text-neutral-400">{elapsed}s</span>
+          <div className="mx-auto mt-3 max-w-lg rounded-lg border border-[var(--fb-line)] bg-[var(--fb-raised)] px-3 py-2.5">
+            <div className="flex items-center gap-2 text-xs">
+              <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--fb-accent)]" />
+              <span className="font-semibold capitalize text-[var(--fb-accent)]">{stage?.stage ?? 'working'}</span>
+              <span className="text-[var(--fb-muted)]">{elapsed}s</span>
             </div>
-            <p className="mt-1 text-[11px] leading-snug text-neutral-300">{stage?.message}</p>
-            <div className="mt-2 h-1 overflow-hidden rounded-full bg-neutral-800">
+            <p className="mt-1 text-[11px] leading-snug text-[var(--fb-muted)]">{stage?.message}</p>
+            <div className="mt-2 h-1 overflow-hidden rounded-full bg-[var(--fb-bg)]">
               <div
-                className="h-full bg-gradient-to-r from-indigo-500 to-pink-500 transition-all"
+                className="h-full bg-[var(--fb-accent)] transition-all"
                 style={{ width: `${stage?.progressPercent ?? 10}%` }}
               />
             </div>
@@ -660,19 +733,19 @@ export function StudioScreen() {
         ) : null}
 
         {(errorMsg || recovery || needsCheck) && !isGenerating ? (
-          <div role="alert" className="mx-auto mt-3 max-w-lg rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-[11px] text-red-200">
+          <div role="alert" className="mx-auto mt-3 max-w-lg rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2.5 text-[11px] text-red-200">
             <p className="font-semibold">{needsCheck || recovery?.active ? 'Check build status' : 'Build needs attention'}</p>
-            {traceId ? <p className="break-all text-[11px] text-neutral-400">Build reference: {traceId}</p> : null}
+            {traceId ? <p className="break-all text-[11px] text-[var(--fb-muted)]">Build reference: {traceId}</p> : null}
             <p className="break-words">{errorMsg}</p>
             {recovery?.resumeStage && !publishRetry && !needsCheck ? <p>Saved progress. Next: {STAGE_LABELS[recovery.resumeStage] ?? recovery.resumeStage}.</p> : null}
             {recovery?.canRestart && !needsCheck ? <p>No build checkpoint exists. Rebuilding will start from the saved brief.</p> : null}
-            <div className="mt-2 flex gap-2">
+            <div className="mt-2 flex flex-wrap items-center gap-2">
               {publishRetry ? (
                 <button
                   type="button"
                   onClick={retryPublish}
                   disabled={retrying}
-                  className="rounded-lg bg-emerald-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-60"
+                  className="fb-primary px-3 text-[11px] font-semibold disabled:opacity-60"
                 >
                   {retrying ? 'Publishing…' : 'Retry publishing'}
                 </button>
@@ -680,20 +753,20 @@ export function StudioScreen() {
               {!publishRetry && !needsCheck && failedBrief && recovery && (recovery.resumeStage || recovery.canRestart) ? (
                 <button type="button" disabled={isGenerating || checking} onClick={() => void runGeneration({ ...failedBrief,
                   resumeJobId: recovery.id, restartFromBrief: recovery.canRestart })}
-                  className="rounded-lg bg-indigo-600 px-2 py-1 text-[11px] font-semibold disabled:opacity-50">
+                  className="fb-primary px-3 text-[11px] font-semibold disabled:opacity-50">
                   {recovery.canRestart ? 'Rebuild from saved brief' : recovery.resumeStage === 'delivery' ? 'Retry publishing' : 'Resume build'}
                 </button>
               ) : null}
               {(needsCheck || recovery?.active) && threadId ? (
                 <button type="button" disabled={isGenerating || checking} onClick={() => window.location.reload()}
-                  className="rounded-lg bg-indigo-600 px-2 py-1 text-[11px] font-semibold disabled:opacity-50">Check saved attempt</button>
+                  className="fb-primary px-3 text-[11px] font-semibold disabled:opacity-50">Check saved attempt</button>
               ) : null}
               <button
                 type="button"
                 onClick={() => {
                   setErrorMsg(null);
                 }}
-                className="rounded-lg bg-neutral-800 px-2 py-1 text-[11px] hover:bg-neutral-700"
+                className="fb-quiet-button"
               >
                 Dismiss
               </button>
@@ -702,24 +775,24 @@ export function StudioScreen() {
         ) : null}
 
         {showDetails ? (
-          <div className="mx-auto mt-3 max-w-lg space-y-2 rounded-xl border border-neutral-800 bg-neutral-900/70 p-3 text-[11px] text-neutral-300">
+          <div className="mx-auto mt-3 max-w-lg space-y-2 rounded-lg border border-[var(--fb-line)] bg-[var(--fb-surface)] p-3 text-[11px] text-[var(--fb-muted)]">
             {design ? (
               <div>
-                <div className="font-semibold text-neutral-200">Art direction</div>
+                <div className="font-semibold text-[var(--fb-ink)]">Art direction</div>
                 <p className="mt-1 leading-snug">{design.visualIdentity}</p>
                 <div className="mt-1 flex gap-1">
                   {design.palette.map((colour) => (
-                    <span key={colour} className="h-4 w-4 rounded" style={{ background: colour }} />
+                    <span key={colour} className="h-4 w-4 rounded border border-[var(--fb-line)]" style={{ background: colour }} />
                   ))}
                 </div>
-                <p className="mt-1 text-neutral-400">
+                <p className="mt-1 text-[var(--fb-muted)]">
                   Juice: {design.juice.small} / {design.juice.medium} / {design.juice.large}
                 </p>
               </div>
             ) : null}
             {smoke ? (
               <div>
-                <div className="font-semibold text-neutral-200">
+                <div className="font-semibold text-[var(--fb-ink)]">
                   Runtime gate {smoke.pass ? '✅' : '❌'} · {Math.round(smoke.fps)} fps
                 </div>
                 {smoke.uncaught.length || smoke.consoleErrors.length ? (
@@ -729,14 +802,14 @@ export function StudioScreen() {
                     ))}
                   </ul>
                 ) : (
-                  <p className="text-neutral-400">No console errors during a scripted play session.</p>
+                  <p className="text-[var(--fb-muted)]">No console errors during a scripted play session.</p>
                 )}
               </div>
             ) : null}
             {Object.keys(timings).length ? (
               <div>
-                <div className="font-semibold text-neutral-200">Stage timings</div>
-                <ul className="mt-1 text-neutral-400">
+                <div className="font-semibold text-[var(--fb-ink)]">Stage timings</div>
+                <ul className="mt-1 text-[var(--fb-muted)]">
                   {Object.entries(timings)
                     .filter(([, ms]) => ms > 800)
                     .sort((a, b) => b[1] - a[1])
@@ -750,13 +823,13 @@ export function StudioScreen() {
             ) : null}
             {review ? (
               <div>
-                <div className="font-semibold text-neutral-200">QA · {review.verdict}</div>
+                <div className="font-semibold text-[var(--fb-ink)]">QA · {review.verdict}</div>
                 <p className="mt-1 leading-snug">{review.summary}</p>
                 {review.issues.length ? (
                   <ul className="mt-1 space-y-1">
                     {review.issues.slice(0, 5).map((issue) => (
-                      <li key={issue.issue} className="text-neutral-400">
-                        <span className="text-neutral-200">[{issue.severity}]</span> {issue.issue}
+                      <li key={issue.issue} className="text-[var(--fb-muted)]">
+                        <span className="text-[var(--fb-ink)]">[{issue.severity}]</span> {issue.issue}
                       </li>
                     ))}
                   </ul>
@@ -767,94 +840,65 @@ export function StudioScreen() {
         ) : null}
       </div>
 
-      {/* Preview */}
-      {artifactUrl ? (
-        <div
-          className="relative mx-3 overflow-hidden rounded-2xl border border-neutral-800 lg:hidden"
-          style={{ height: '38dvh' }}
-        >
-          <iframe
-            ref={iframeRef}
-            src={artifactSrc(artifactUrl, SHIM_VERSION)}
-            sandbox="allow-scripts"
-            title="Game preview"
-            className="h-full w-full border-0"
-          />
-          <div className="absolute right-2 top-2 flex gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                if (iframeRef.current) iframeRef.current.src = artifactSrc(artifactUrl, SHIM_VERSION);
-              }}
-              className="h-9 w-9 rounded-full border border-neutral-700 bg-neutral-900/80 text-xs"
-              aria-label="Restart preview"
-            >
-              ↻
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowPublish(true)}
-              className="rounded-full bg-gradient-to-r from-indigo-500 to-pink-500 px-3 text-xs font-semibold"
-            >
-              Publish
-            </button>
-          </div>
-        </div>
-      ) : null}
-
+      <div className="fb-studio-composer px-3 pt-2.5">
       {remixIssue ? (
-        <div className="mx-3 mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200">
+        <div className="mb-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200">
           {remixIssue}
         </div>
       ) : null}
 
       {/* Composer */}
-      <div className="border-t border-neutral-800 p-3" style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 12px)' }}>
-        {remixTitle ? <div className="mb-2 text-[11px] text-neutral-500">Remixing “{remixTitle}”</div> : null}
-        {(failedBrief && !gameId) || clarifying ? (
-          <button type="button" disabled={isGenerating || checking || retrying || uploading} onClick={() => window.location.assign('/studio')}
-            className="mb-2 text-xs text-neutral-400 underline disabled:opacity-50">Start a new brief</button>
-        ) : null}
-        <div className="mb-2 flex items-center gap-2 text-[11px]">
-          <label className="text-neutral-500" htmlFor="studio-model">
-            Model
-          </label>
-          <select
-            id="studio-model"
-            value={model}
-            onChange={(e) => setModel(e.target.value)}
-            className="rounded-lg border border-neutral-700 bg-neutral-900 px-2 py-1 text-[11px] text-neutral-200 focus:border-indigo-500 focus:outline-none"
-          >
-            {STUDIO_MODELS.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.label}
-              </option>
-            ))}
-          </select>
-          <span className="truncate text-neutral-500">{STUDIO_MODELS.find((m) => m.id === model)?.blurb}</span>
-        </div>
 
-        <div className="mb-2 flex items-center gap-2 text-[11px]">
-          <span className="text-neutral-500">Thinking</span>
-          <div role="group" aria-label="Thinking level" className="flex overflow-hidden rounded-lg border border-neutral-700">
-            {THINKING_LEVELS.map((level) => (
-              <button
-                key={level.id}
-                type="button"
-                aria-pressed={thinking === level.id}
-                title={level.blurb}
-                onClick={() => setThinking(level.id)}
-                className={`px-2 py-1 ${
-                  thinking === level.id ? 'bg-indigo-600 text-white' : 'bg-neutral-900 text-neutral-300 hover:bg-neutral-800'
-                }`}
-              >
-                {level.label}
-              </button>
-            ))}
+        {remixTitle || (failedBrief && !gameId) || clarifying ? (
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            {remixTitle ? <div className="text-[var(--fb-muted)]">Remixing “{remixTitle}”</div> : <span />}
+            {(failedBrief && !gameId) || clarifying ? (
+              <button type="button" disabled={isGenerating || checking || retrying || uploading} onClick={() => window.location.assign('/studio')}
+                className="text-xs text-[var(--fb-muted)] underline hover:text-[var(--fb-ink)] disabled:opacity-50">Start a new brief</button>
+            ) : null}
           </div>
-          <span className="truncate text-neutral-500">
-            {THINKING_LEVELS.find((l) => l.id === thinking)?.blurb}
-          </span>
+        ) : null}
+        <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px]">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <label className="shrink-0 text-[var(--fb-muted)]" htmlFor="studio-model">
+              Model
+            </label>
+            <select
+              id="studio-model"
+              value={model}
+              onChange={(e) => setModel(e.target.value)}
+              title={STUDIO_MODELS.find((m) => m.id === model)?.blurb}
+              className="min-w-0 max-w-full rounded-[7px] border border-[var(--fb-line)] bg-[var(--fb-bg)] px-2 py-1 text-[11px] text-[var(--fb-ink)] focus:border-[var(--fb-accent)] focus:outline-none"
+            >
+              {STUDIO_MODELS.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+            <span className="hidden truncate text-[var(--fb-muted)] sm:inline">{STUDIO_MODELS.find((m) => m.id === model)?.blurb}</span>
+          </div>
+
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="shrink-0 text-[var(--fb-muted)]">Thinking</span>
+            <div role="group" aria-label="Thinking level" className="inline-flex overflow-hidden rounded-[7px] border border-[var(--fb-line)] bg-[var(--fb-bg)]">
+              {THINKING_LEVELS.map((level) => (
+                <button
+                  key={level.id}
+                  type="button"
+                  aria-pressed={thinking === level.id}
+                  title={level.blurb}
+                  onClick={() => setThinking(level.id)}
+                  className="fb-studio-choice px-2 py-1 text-[11px] font-medium text-[var(--fb-muted)] aria-[pressed=false]:hover:text-[var(--fb-ink)]"
+                >
+                  {level.label}
+                </button>
+              ))}
+            </div>
+            <span className="hidden truncate text-[var(--fb-muted)] sm:inline">
+              {THINKING_LEVELS.find((l) => l.id === thinking)?.blurb}
+            </span>
+          </div>
         </div>
 
         <div className="mb-2 flex gap-1.5 overflow-x-auto pb-1 text-[11px]">
@@ -862,10 +906,9 @@ export function StudioScreen() {
             <button
               key={t.id || 'auto'}
               type="button"
+              aria-pressed={templateId === t.id}
               onClick={() => setTemplateId(t.id)}
-              className={`whitespace-nowrap rounded-full px-2.5 py-1 ${
-                templateId === t.id ? 'bg-indigo-600 text-white' : 'bg-neutral-800 text-neutral-300 hover:bg-neutral-700'
-              }`}
+              className="fb-studio-choice shrink-0 whitespace-nowrap rounded-full border border-[var(--fb-line)] bg-[var(--fb-raised)] px-2.5 py-1 font-medium text-[var(--fb-muted)] aria-[pressed=false]:hover:border-[var(--fb-accent)] aria-[pressed=false]:hover:text-[var(--fb-ink)]"
             >
               {t.name}
             </button>
@@ -875,15 +918,15 @@ export function StudioScreen() {
         {imagePreview ? (
           <div className="mb-2 flex items-center gap-2">
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={imagePreview} alt="reference" className="h-10 w-10 rounded-lg object-cover" />
-            <span className="text-[11px] text-neutral-400">concept reference</span>
+            <img src={imagePreview} alt="reference" className="h-10 w-10 rounded-lg border border-[var(--fb-line)] object-cover" />
+            <span className="text-[11px] text-[var(--fb-muted)]">concept reference</span>
             <button
               type="button"
               onClick={() => {
                 setImageKey(null);
                 setImagePreview(null);
               }}
-              className="ml-auto text-[11px] text-neutral-500 hover:text-white"
+              className="ml-auto text-[11px] text-[var(--fb-muted)] hover:text-[var(--fb-ink)]"
             >
               remove
             </button>
@@ -892,19 +935,18 @@ export function StudioScreen() {
 
         {/* The front desk asked something: answer it here, then the build starts. */}
         {questions.length > 0 ? (
-          <div className="mb-2 space-y-2 rounded-xl border border-indigo-500/30 bg-indigo-500/10 p-3">
+          <div className="mb-2 space-y-2 rounded-lg border border-[var(--fb-line)] bg-[var(--fb-raised)] p-3">
             {questions.map((q) => (
               <div key={q.id}>
-                <div className="mb-1 text-[11px] font-semibold text-indigo-200">{q.question}</div>
+                <div className="mb-1 text-[11px] font-semibold text-[var(--fb-ink)]">{q.question}</div>
                 <div className="flex flex-wrap gap-1.5">
                   {(q.options ?? []).map((option) => (
                     <button
                       key={option}
                       type="button"
+                      aria-pressed={answers[q.id] === option}
                       onClick={() => setAnswers((prev) => ({ ...prev, [q.id]: option }))}
-                      className={`rounded-full px-2.5 py-1 text-[11px] ${
-                        answers[q.id] === option ? 'bg-indigo-600 text-white' : 'bg-neutral-800 text-neutral-300'
-                      }`}
+                      className="fb-studio-choice rounded-full border border-[var(--fb-line)] bg-[var(--fb-surface)] px-2.5 py-1 text-[11px] text-[var(--fb-muted)] aria-[pressed=false]:hover:border-[var(--fb-accent)] aria-[pressed=false]:hover:text-[var(--fb-ink)]"
                     >
                       {option}
                     </button>
@@ -913,7 +955,7 @@ export function StudioScreen() {
                     value={answers[q.id] ?? ''}
                     onChange={(e) => setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
                     placeholder="or type it"
-                    className="min-w-24 flex-1 rounded-full border border-neutral-700 bg-neutral-900 px-2.5 py-1 text-[11px] placeholder-neutral-500 focus:border-indigo-500 focus:outline-none"
+                    className="min-w-28 flex-1 rounded-full border border-[var(--fb-line)] bg-[var(--fb-bg)] px-2.5 py-1 text-[11px] text-[var(--fb-ink)] placeholder-[var(--fb-muted)] focus:border-[var(--fb-accent)] focus:outline-none"
                   />
                 </div>
               </div>
@@ -922,10 +964,14 @@ export function StudioScreen() {
         ) : null}
 
         <form onSubmit={submit} className="flex items-end gap-2">
-          <label className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-neutral-700 bg-neutral-900 text-neutral-400 hover:text-white">
+          <label
+            title="Attach reference image"
+            className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-[7px] border border-[var(--fb-line)] bg-[var(--fb-raised)] text-[var(--fb-muted)] hover:border-[var(--fb-accent)] hover:text-[var(--fb-ink)]"
+          >
             <input
               type="file"
               accept="image/png,image/jpeg,image/webp,image/gif"
+              aria-label="Attach reference image"
               className="hidden"
               onChange={(e) => {
                 const file = e.target.files?.[0];
@@ -933,7 +979,13 @@ export function StudioScreen() {
                 e.target.value = '';
               }}
             />
-            {uploading ? '…' : '🖼'}
+            {uploading ? '…' : (
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="2" />
+                <circle cx="8.5" cy="9.5" r="1.5" />
+                <path d="m21 15-4.5-4.5L6 20" />
+              </svg>
+            )}
           </label>
           <textarea
             value={prompt}
@@ -955,13 +1007,13 @@ export function StudioScreen() {
                   ? 'Change something: “jump higher”, “add a shield”… (⌘↵ to send)'
                   : 'e.g. Cyberpunk flappy bird with lasers… (⌘↵ to send)'
             }
-            className="max-h-32 min-w-0 flex-1 resize-none rounded-xl border border-neutral-700 bg-neutral-900 px-3 py-2.5 text-sm placeholder-neutral-500 focus:border-indigo-500 focus:outline-none"
+            className="min-h-[44px] max-h-32 min-w-0 flex-1 resize-none rounded-[7px] border border-[var(--fb-line)] bg-[var(--fb-bg)] px-3 py-2.5 text-sm leading-snug text-[var(--fb-ink)] placeholder-[var(--fb-muted)] focus:border-[var(--fb-accent)] focus:outline-none"
           />
           {isGenerating || checking ? (
             <button
               type="button"
               onClick={stop}
-              className="shrink-0 rounded-xl border border-red-500/50 bg-red-500/15 px-4 py-2.5 text-sm font-semibold text-red-200 hover:bg-red-500/25"
+              className="min-h-[44px] shrink-0 rounded-[7px] border border-red-500/50 bg-red-500/15 px-3.5 py-2.5 text-sm font-semibold text-red-200 hover:bg-red-500/25"
             >
               Stop
             </button>
@@ -969,9 +1021,9 @@ export function StudioScreen() {
             <button
               type="submit"
               disabled={!canSend}
-              className="shrink-0 rounded-xl bg-gradient-to-r from-indigo-500 to-pink-500 px-4 py-2.5 text-sm font-semibold disabled:opacity-40"
+              className="fb-primary shrink-0 px-3.5 py-2.5 text-sm font-semibold disabled:opacity-40"
             >
-              {checking ? '…' : questions.length > 0 ? 'Build' : gameId ? 'Refine' : '✨ Vibe'}
+              {checking ? '…' : questions.length > 0 ? 'Build' : gameId ? 'Refine' : 'Build game'}
             </button>
           )}
         </form>
@@ -979,47 +1031,47 @@ export function StudioScreen() {
 
       </div>
 
-      {/* Desktop: the build lives beside the conversation, large enough to actually play.
-          On a phone there is no room for both, so the same iframe stays inline above the
-          composer and this column is hidden. */}
-      <aside className="hidden min-h-0 flex-col border-l border-neutral-800 bg-neutral-900/40 lg:flex">
-        <div className="flex items-center justify-between border-b border-neutral-800 px-3 py-2">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400">Preview</div>
-          <div className="flex items-center gap-1.5">
+      <aside className="fb-studio-preview" data-empty={!artifactUrl} data-orientation={previewOrientation} aria-label="Playtest preview">
+        <div className="fb-preview-heading flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-3 py-2">
+          <div className="min-w-0 flex-1 basis-[110px]"><div className="fb-kicker">Playtest</div><div className="truncate text-sm font-semibold">{artifactUrl ? title || 'Game preview' : 'Preview'}</div></div>
+          <div className="flex max-w-full flex-wrap items-center">
             {artifactUrl ? (
               <button
                 type="button"
                 onClick={() => {
                   if (iframeRef.current) iframeRef.current.src = artifactSrc(artifactUrl, SHIM_VERSION);
                 }}
-                className="rounded-lg border border-neutral-700 bg-neutral-900 px-2 py-1 text-[11px] hover:border-neutral-500"
+                className="fb-quiet-button" aria-label="Restart preview"
               >
                 ↻ Restart
               </button>
             ) : null}
-            <Link
-              href={gameId ? `/g/${gameId}` : '/'}
-              className="rounded-lg border border-neutral-700 bg-neutral-900 px-2 py-1 text-[11px] hover:border-neutral-500"
-            >
-              Open
-            </Link>
+            {gameId ? <Link href={`/g/${gameId}`} className="fb-quiet-button">Open game</Link> : null}
+            {artifactUrl ? <button type="button" className="fb-quiet-button fb-preview-toggle" aria-expanded={!previewCollapsed}
+              aria-controls="studio-preview-stage" onClick={() => setPreviewCollapsed((value) => !value)}>{previewCollapsed ? 'Show' : 'Hide'}</button> : null}
+            {gameId ? <button type="button" className="fb-quiet-button" onClick={() => setShowPublish(true)}>Post</button> : null}
           </div>
         </div>
-        <div className="relative min-h-0 flex-1 bg-black">
+        <div id="studio-preview-stage" className="fb-preview-stage" data-collapsed={previewCollapsed}>
           {artifactUrl ? (
-            <iframe
-              src={artifactSrc(artifactUrl, SHIM_VERSION)}
-              sandbox="allow-scripts"
-              title="Game preview (desktop)"
-              className="h-full w-full border-0"
-            />
+            <div ref={previewFrameRef} className="fb-preview-frame" style={{ position: 'relative', overflow: 'hidden' }}>
+              <iframe
+                ref={iframeRef}
+                src={artifactSrc(artifactUrl, SHIM_VERSION)}
+                sandbox="allow-scripts"
+                title="Game preview"
+                referrerPolicy="no-referrer"
+                style={{ ...fittedPreview.style, border: 0 }}
+              />
+            </div>
           ) : (
-            <div className="flex h-full items-center justify-center px-6 text-center text-xs text-neutral-500">
-              {isGenerating ? 'Building…' : 'The game appears here once the first build lands.'}
+            <div className="fb-preview-placeholder">
+              <p>{isGenerating ? 'Building…' : 'Your playable build will appear here.'}</p>
             </div>
           )}
         </div>
       </aside>
+      <BottomNav desktopOnly />
 
       {showPublish ? (
         <div
@@ -1028,34 +1080,34 @@ export function StudioScreen() {
             if (e.target === e.currentTarget) setShowPublish(false);
           }}
         >
-          <div role="dialog" aria-modal="true" aria-label="Game published" className="relative w-full max-w-sm rounded-2xl border border-neutral-800 bg-neutral-900 p-5">
+          <div role="dialog" aria-modal="true" aria-label="Game published" className="relative w-full max-w-sm rounded-xl border border-[var(--fb-line)] bg-[var(--fb-surface)] p-5 text-[var(--fb-ink)]">
             <button
               type="button"
               aria-label="Close"
               onClick={() => setShowPublish(false)}
-              className="absolute right-3 top-3 h-8 w-8 rounded-full bg-neutral-800 text-neutral-300 hover:bg-neutral-700"
+              className="fb-quiet-button absolute right-3 top-3 w-9"
             >
               ✕
             </button>
             <h3 className="mb-1 pr-8 text-lg font-bold">It’s live in the feed</h3>
-            <p className="mb-4 text-xs text-neutral-400">
+            <p className="mb-4 text-xs text-[var(--fb-muted)]">
               Version {versionNo} is published and ranked in the vertical feed.
             </p>
             <div className="space-y-3 text-sm">
               <label className="block">
-                <span className="mb-1 block text-xs text-neutral-400">Title</span>
+                <span className="mb-1 block text-xs text-[var(--fb-muted)]">Title</span>
                 <input
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  className="w-full rounded-lg border border-neutral-700 bg-neutral-800 px-3 py-2 text-sm"
+                  className="w-full rounded-[7px] border border-[var(--fb-line)] bg-[var(--fb-bg)] px-3 py-2 text-sm text-[var(--fb-ink)] focus:border-[var(--fb-accent)] focus:outline-none"
                 />
               </label>
               <label className="block">
-                <span className="mb-1 block text-xs text-neutral-400">Tags</span>
+                <span className="mb-1 block text-xs text-[var(--fb-muted)]">Tags</span>
                 <input
                   value={tags}
                   onChange={(e) => setTags(e.target.value)}
-                  className="w-full rounded-lg border border-neutral-700 bg-neutral-800 px-3 py-2 text-sm"
+                  className="w-full rounded-[7px] border border-[var(--fb-line)] bg-[var(--fb-bg)] px-3 py-2 text-sm text-[var(--fb-ink)] focus:border-[var(--fb-accent)] focus:outline-none"
                 />
               </label>
             </div>
@@ -1064,13 +1116,14 @@ export function StudioScreen() {
                 type="button"
                 onClick={saveDetails}
                 disabled={saving}
-                className="flex-1 rounded-xl bg-neutral-800 py-2 text-sm font-medium hover:bg-neutral-700 disabled:opacity-50"
+                style={{ minHeight: 44, fontSize: 14 }}
+                className="fb-quiet-button flex-1 disabled:opacity-50"
               >
                 {saving ? 'Saving…' : saved ? '✓ Saved' : 'Save details'}
               </button>
               <Link
                 href="/"
-                className="flex-1 rounded-xl bg-gradient-to-r from-pink-500 to-purple-600 py-2 text-center text-sm font-medium hover:opacity-95"
+                className="fb-primary flex-1 px-3 text-sm font-semibold hover:opacity-95"
               >
                 View in feed
               </Link>

@@ -115,3 +115,60 @@ export function applyAnswers(prompt: string, answers: { question: string; answer
   const lines = usable.map((a) => `- ${a.question}: ${a.answer.trim()}`);
   return `${prompt.trim()}\n\nDetails:\n${lines.join('\n')}`;
 }
+
+export type ThreadTurnResolution =
+  | { intent: 'question'; answer: string }
+  | { intent: 'modify' };
+
+/**
+ * In an active Studio thread with an existing build, distinguish read-only Q&A
+ * ("how does scoring work?", "why are guards alerted?") from modification requests
+ * so pure questions answer immediately without starting a multi-minute rebuild.
+ */
+export async function resolveExistingThreadTurn(
+  prompt: string,
+  provider: AiProvider,
+  context: { vfs?: Record<string, string>; codePreview?: string; history?: string[] },
+): Promise<ThreadTurnResolution> {
+  const trimmed = prompt.trim();
+  // Fast heuristic: only check Q&A for concise messages that look like questions/inspections
+  if (trimmed.length > 600 || !/\?|^(?:why|how|what|where|explain|tell me|show me|does|is|can)\b/i.test(trimmed)) {
+    return { intent: 'modify' };
+  }
+  const vfsSummary = context.vfs
+    ? Object.entries(context.vfs)
+        .filter(([k]) => k.startsWith('.agent/') || k === 'src/config.js' || k === 'manifest.json')
+        .map(([k, v]) => `--- ${k} ---\n${v.slice(0, 2500)}`)
+        .join('\n\n')
+    : '';
+  const codeBlock = !vfsSummary && context.codePreview ? `--- current artifact excerpt ---\n${context.codePreview.slice(0, 8000)}` : '';
+  try {
+    const raw = await provider.generateText(
+      [
+        context.history?.length ? `Earlier turns: ${JSON.stringify(context.history.slice(-4))}` : '',
+        vfsSummary || codeBlock,
+        `User message: ${JSON.stringify(trimmed)}`,
+      ].filter(Boolean).join('\n\n'),
+      {
+        systemPrompt: [
+          'You are the Elephant studio assistant for an existing built game.',
+          'Decide whether the user is ONLY asking a question/explanation OR asking to modify/add/fix/rebuild the game.',
+          'Respond JSON only: {"intent":"question","answer":"concise grounded answer"} OR {"intent":"modify"}.',
+          'When in doubt or if ANY code change is requested, return {"intent":"modify"}.',
+        ].join('\n'),
+        temperature: 0.2,
+      },
+    );
+    const start = raw.indexOf('{');
+    const end = raw.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      const parsed = JSON.parse(raw.slice(start, end + 1)) as { intent?: string; answer?: string };
+      if (parsed.intent === 'question' && typeof parsed.answer === 'string' && parsed.answer.trim()) {
+        return { intent: 'question', answer: parsed.answer.trim() };
+      }
+    }
+  } catch {
+    /* fail open into normal modify/build flow */
+  }
+  return { intent: 'modify' };
+}

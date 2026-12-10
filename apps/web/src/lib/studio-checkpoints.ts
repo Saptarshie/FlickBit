@@ -3,7 +3,7 @@ import { generationJobs } from '@playloop/db';
 import { checkpointStage, type BuildCheckpoint } from '@playloop/ai';
 import type { StudioDb } from './studio-threads';
 
-export const STUDIO_MAX_DURATION_SECONDS = 900;
+export const STUDIO_MAX_DURATION_SECONDS = 7200;
 
 export async function latestStudioJob(db: StudioDb, userId: string, threadId: string, lock = false) {
   const query = db.select().from(generationJobs)
@@ -16,7 +16,9 @@ export async function latestStudioJob(db: StudioDb, userId: string, threadId: st
 export function decodeCheckpoint(value: unknown): BuildCheckpoint | undefined {
   // Only the pipeline writes this private column. Never interpret a trace or client data as state.
   const checkpoint = value as Partial<BuildCheckpoint> | null;
-  return checkpoint?.version === 1 && checkpoint.spec?.coreMechanic ? checkpoint as BuildCheckpoint : undefined;
+  return (checkpoint?.version === 1 || checkpoint?.version === 2) && checkpoint.spec?.coreMechanic
+    ? checkpoint as BuildCheckpoint
+    : undefined;
 }
 
 export function isActiveStudioJob(job: { status: string; createdAt: Date }) {

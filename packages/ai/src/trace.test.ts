@@ -92,4 +92,39 @@ describe('tracedProvider', () => {
     await expect(provider.generateText('hi')).resolves.toBe('echo:hi');
     expect(trace.events).toHaveLength(1);
   });
+
+  it('records dense v2 telemetry (reasoning, ttftMs, tools, vfs, lsp, compaction, summary)', async () => {
+    const trace = new Trace({ id: 'dense-v2' });
+    const mockProv: AiProvider = {
+      async generateText(_prompt, opts) {
+        opts?.onUsage?.({ prompt: 120, completion: 45 });
+        opts?.onMeta?.({ ttftMs: 42, finishReason: 'stop', continuations: 1, reasoning: 'thinking step' });
+        return 'ok';
+      },
+    };
+    const wrapped = tracedProvider(mockProv, trace, { model: 'deepseek/test' });
+    await wrapped.generateText('hello', { stage: 'coding', role: 'elephant' });
+
+    trace.skillLoaded({ stage: 'coding', skills: ['playloop-core', 'canvas-2d-perf'], chars: 700 });
+    trace.toolCall({ callId: 't1', turn: 1, step: 1, tool: 'write_file', argsSummary: { path: 'src/main.js' } });
+    trace.toolResult({ callId: 't1', turn: 1, step: 1, tool: 'write_file', ok: true, durationMs: 5 });
+    trace.vfsMutation({ path: 'src/main.js', op: 'write', bytesBefore: 0, bytesAfter: 120, linesBefore: 0, linesAfter: 5 });
+    trace.lspDiagnostics({ durationMs: 40, filesChecked: 1, errorCount: 1, warningCount: 0, diagnostics: [] });
+    trace.compaction({ tokensBefore: 260_000, tokensAfter: 110_000, messagesBefore: 24, messagesAfter: 10, strippedReasoningTurns: 4, collapsedToolResults: 8, summarizedTurns: 10 });
+    trace.summary({ outcome: 'succeeded', stage: 'done' });
+
+    const summary = trace.events.at(-1)!;
+    expect(trace.events[0]).toMatchObject({ type: 'llm', role: 'elephant', ttftMs: 42, continuations: 1 });
+    expect(summary).toMatchObject({
+      type: 'trace_summary',
+      schemaVersion: 2,
+      outcome: 'succeeded',
+      totalLlmCalls: 1,
+      totalToolCalls: 1,
+      totalTokensIn: 120,
+      totalTokensOut: 45,
+      compactionCount: 1,
+      lspErrorsObserved: 1,
+    });
+  });
 });

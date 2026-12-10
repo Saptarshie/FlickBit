@@ -1,3 +1,4 @@
+import { RUNTIMES, resolveRuntime } from '@playloop/sdk';
 import { PERFORMANCE_RULES, QUALITY_BAR } from './playbook';
 import type { AiProvider, GameDesign, GameSpec, ReviewIssue, ReviewReport, SmokeSummary } from './types';
 
@@ -14,6 +15,7 @@ Judge it as a consumer would, on a 390x844 phone, with one thumb:
 - Is there a difficulty ramp, or is it flat / unfair at t=0?
 - Does dying feel fair, and does restart work without a reload?
 - Any console errors, frozen frames, NaN-prone maths, or per-frame allocations?
+- Note on FPS: smoke.fps is measured on headless CPU software rendering (SwiftShader), NOT a hardware GPU. Values >= 30 fps (2D) or >= 15 fps (3D) already pass the runtime budget and reach 60 fps on hardware — NEVER mark an issue critical or block shipping solely because SwiftShader smoke.fps is below 60 when smoke.pass is true.
 
 Respond ONLY with JSON:
 {
@@ -53,7 +55,7 @@ export async function reviewGame(input: {
 
   const runtime = smoke
     ? [
-        `Smoke test: ${smoke.pass ? 'PASS' : 'FAIL'} at ${smoke.fps} fps`,
+        `Smoke test: ${smoke.pass ? 'PASS' : 'FAIL'} at ${smoke.fps} fps (headless SwiftShader CPU rasterizer; >= 30 fps 2D / >= 15 fps 3D is healthy and equates to 60 fps on device hardware)`,
         `blank screen: ${smoke.blankScreen}`,
         `interactive: ${smoke.interactive}`,
         smoke.consoleErrors.length ? `console errors: ${smoke.consoleErrors.slice(0, 5).join(' | ')}` : 'console errors: none',
@@ -71,6 +73,20 @@ export async function reviewGame(input: {
       ].join('\n')
     : 'No design brief.';
 
+  const resolvedRuntime = resolveRuntime(spec.runtime);
+  const sharedRuntimeNote = !engine && resolvedRuntime.engineDelivery === 'shared'
+    ? [
+        `SHARED PLATFORM ENGINE (${resolvedRuntime.id}@${resolvedRuntime.version}):`,
+        `PlayLoop injects <script src="/r/${resolvedRuntime.id}@${resolvedRuntime.version}-<hash>.js"> AND the PlayLoop SDK shim at serve time and during all browser checks.`,
+        `Stored/reviewed HTML intentionally contains ONLY <script id="pl-manifest"> ("runtime":"${resolvedRuntime.id}") and game code — NO local or CDN <script src="..."> engine tag.`,
+        resolvedRuntime.id === 'babylon'
+          ? 'Do NOT report that Babylon.js / BABYLON is missing or undefined just because no <script src="...babylon..."> tag appears in the HTML, and NEVER suggest adding a CDN URL.'
+          : resolvedRuntime.id === 'phaser4'
+            ? 'Do NOT report that Phaser is missing or undefined just because no <script src="...phaser..."> tag appears in the HTML, and NEVER suggest adding a CDN URL.'
+            : 'Do NOT report that the runtime engine script tag is missing or suggest adding a CDN URL.',
+      ].join('\n')
+    : '';
+
   const engineNote = engine
     ? [
         `RUNTIME: this artifact runs on ${engine.id}. ${engine.note}`,
@@ -82,7 +98,7 @@ export async function reviewGame(input: {
         'Judge only what the scene decides: is there a way to fail, is the goal reachable, is',
         'scoring wired to the collectibles, does the level teach the mechanic, is it fair at speed.',
       ].join('\n')
-    : '';
+    : sharedRuntimeNote;
 
   const user = [
     engineNote,
@@ -108,6 +124,7 @@ export async function reviewGame(input: {
     const raw = await provider.generateText(user, {
       systemPrompt: REVIEW_SYSTEM_PROMPT,
       temperature: 0.3,
+      stage: 'reviewing',
       images: screenshotDataUrl ? [screenshotDataUrl] : undefined,
     });
     const cleaned = raw.replace(/```json/gi, '').replace(/```/g, '').trim();
@@ -130,7 +147,7 @@ export async function reviewGame(input: {
         return [{ severity, issue: item.issue, fix: typeof item.fix === 'string' ? item.fix : '' }];
       })
       .sort((a, b) => Number(b.severity === 'critical') - Number(a.severity === 'critical'))
-      .slice(0, 12);
+      .slice(0, 20);
 
     return {
       ...(malformed ? { available: false } : {}),

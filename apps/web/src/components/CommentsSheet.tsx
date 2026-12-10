@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { api, RequestError } from '../lib/client-api';
+import { paletteFor } from '../lib/palette';
 
 type CommentJson = {
   id: string;
@@ -128,83 +129,74 @@ export default function CommentsSheet({ gameId, open, onClose, onCountChange }: 
         role="dialog"
         aria-modal={open ? 'true' : undefined}
         aria-label="Comments"
+        className="fb-comments-sheet"
         style={{
-          position: 'absolute',
-          left: 0,
-          right: 0,
-          bottom: 0,
-          height: '68dvh',
-          maxHeight: '68dvh',
-          background: '#12121a',
-          borderTopLeftRadius: 18,
-          borderTopRightRadius: 18,
           transform: open ? 'translateY(0)' : 'translateY(100%)',
-          transition: 'transform 220ms cubic-bezier(0.22,0.61,0.36,1)',
-          display: 'flex',
-          flexDirection: 'column',
-          color: '#fff',
-          paddingBottom: 'env(safe-area-inset-bottom, 0px)',
         }}
       >
-        <div style={{ padding: '10px 14px', borderBottom: '1px solid rgba(255,255,255,0.08)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <div style={{ fontSize: 16, fontWeight: 700 }}>{total} comments</div>
+        <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--fb-line)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <div style={{ fontSize: 16, fontWeight: 750, color: 'var(--fb-ink-pure)' }}>{total} comments</div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close comments"
-            style={{ background: 'none', border: 'none', color: 'rgba(255,255,255,0.7)', fontSize: 22, lineHeight: '22px', cursor: 'pointer' }}
+            style={{ background: 'none', border: 'none', color: 'var(--fb-muted)', fontSize: 22, lineHeight: '22px', cursor: 'pointer' }}
           >
             ×
           </button>
         </div>
 
-        <div style={{ flex: 1, overflowY: 'auto', padding: '10px 14px', WebkitOverflowScrolling: 'touch' }}>
-          {isLoading ? <div style={{ opacity: 0.6, fontSize: 14 }}>Loading…</div> : null}
+        <div style={{ flex: 1, overflowY: 'auto', padding: '10px 16px', WebkitOverflowScrolling: 'touch' }}>
+          {isLoading ? <div style={{ color: 'var(--fb-muted)', fontSize: 14 }}>Loading…</div> : null}
           {isError ? (
-            <button type="button" onClick={() => refetch()} style={{ background: 'none', border: 'none', color: '#8ab4ff', fontSize: 16, padding: 0, cursor: 'pointer' }}>
+            <button type="button" onClick={() => refetch()} style={{ background: 'none', border: 'none', color: 'var(--fb-accent)', fontSize: 15, padding: 0, cursor: 'pointer' }}>
               Could not load comments — retry
             </button>
           ) : null}
           {!isLoading && !isError && comments.length === 0 ? (
-            <div style={{ opacity: 0.6, fontSize: 14 }}>No comments yet. Be the first to hype this game.</div>
+            <div style={{ color: 'var(--fb-muted)', fontSize: 14 }}>No comments yet. Be the first to hype this game.</div>
           ) : null}
 
-          {comments.map((comment) => (
-            <div key={comment.id} style={{ padding: '8px 0', display: 'flex', gap: 10 }}>
-              <div
-                style={{
-                  width: 32,
-                  height: 32,
-                  borderRadius: 16,
-                  background: 'linear-gradient(135deg,#7b5cff,#ff3b8d)',
-                  display: 'grid',
-                  placeItems: 'center',
-                  fontSize: 13,
-                  fontWeight: 700,
-                  flexShrink: 0,
-                }}
-              >
-                {(comment.user.handle ?? '?').slice(0, 1).toUpperCase()}
+          {comments.map((comment) => {
+            const theme = paletteFor(comment.user.handle ?? 'creator');
+            return (
+              <div key={comment.id} style={{ padding: '8px 0', display: 'flex', gap: 10 }}>
+                <div
+                  style={{
+                    width: 32,
+                    height: 32,
+                    borderRadius: 16,
+                    background: theme.avatarBg,
+                    color: theme.avatarInk,
+                    display: 'grid',
+                    placeItems: 'center',
+                    fontSize: 13,
+                    fontWeight: 800,
+                    flexShrink: 0,
+                  }}
+                >
+                  {(comment.user.handle ?? '?').slice(0, 1).toUpperCase()}
+                </div>
+                <div style={{ minWidth: 0 }}>
+                  <Link href={`/u/${comment.user.handle ?? ''}`} style={{ color: 'var(--fb-cream)', fontSize: 12, fontWeight: 650, textDecoration: 'none' }}>
+                    @{comment.user.handle ?? 'creator'}
+                  </Link>
+                  <div style={{ fontSize: 15, lineHeight: '20px', wordBreak: 'break-word', color: 'var(--fb-ink-pure)' }}>{comment.body}</div>
+                  {comment.replies.map((reply) => (
+                    <div key={reply.id} style={{ marginTop: 8, paddingLeft: 10, borderLeft: '2px solid var(--fb-line)' }}>
+                      <span style={{ color: 'var(--fb-muted)', fontSize: 12 }}>@{reply.user.handle ?? 'creator'} </span>
+                      <span style={{ fontSize: 13 }}>{reply.body}</span>
+                    </div>
+                  ))}
+                </div>
               </div>
-              <div style={{ minWidth: 0 }}>
-                <Link href={`/u/${comment.user.handle ?? ''}`} style={{ color: 'rgba(255,255,255,0.75)', fontSize: 12, textDecoration: 'none' }}>
-                  @{comment.user.handle ?? 'creator'}
-                </Link>
-                <div style={{ fontSize: 16, lineHeight: '20px', wordBreak: 'break-word' }}>{comment.body}</div>
-                {comment.replies.map((reply) => (
-                  <div key={reply.id} style={{ marginTop: 8, paddingLeft: 10, borderLeft: '2px solid rgba(255,255,255,0.10)' }}>
-                    <span style={{ color: 'rgba(255,255,255,0.6)', fontSize: 12 }}>@{reply.user.handle ?? 'creator'} </span>
-                    <span style={{ fontSize: 13 }}>{reply.body}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
 
-        <form onSubmit={submit} style={{ display: 'flex', gap: 8, padding: '10px 14px', borderTop: '1px solid rgba(255,255,255,0.08)' }}>
+        <form onSubmit={submit} style={{ display: 'flex', gap: 8, padding: '10px 16px', borderTop: '1px solid var(--fb-line)' }}>
           {postError ? (
-            <p role="alert" style={{ position: 'absolute', left: 14, right: 14, bottom: 66, margin: 0, fontSize: 13, color: '#fca5a5' }}>
+            <p role="alert" style={{ position: 'absolute', left: 16, right: 16, bottom: 66, margin: 0, fontSize: 13, color: 'var(--fb-danger)' }}>
               {postError}
             </p>
           ) : null}
@@ -218,11 +210,11 @@ export default function CommentsSheet({ gameId, open, onClose, onCountChange }: 
             style={{
               flex: 1,
               minHeight: 44,
-              borderRadius: 22,
-              border: '1px solid rgba(255,255,255,0.14)',
-              background: 'rgba(255,255,255,0.06)',
-              color: '#fff',
-              fontSize: 16,
+              borderRadius: 10,
+              border: '1px solid var(--fb-line)',
+              background: 'var(--fb-bg)',
+              color: 'var(--fb-ink-pure)',
+              fontSize: 15,
               padding: '0 14px',
               outline: 'none',
             }}
@@ -230,17 +222,11 @@ export default function CommentsSheet({ gameId, open, onClose, onCountChange }: 
           {needsAuth ? (
             <Link
               href="/login?next=/"
+              className="fb-primary"
               style={{
-                minHeight: 44,
                 padding: '0 16px',
-                borderRadius: 22,
-                background: 'linear-gradient(135deg,#7b5cff,#ff3b8d)',
-                color: '#fff',
-                textDecoration: 'none',
-                display: 'grid',
-                placeItems: 'center',
-                fontSize: 16,
-                fontWeight: 700,
+                borderRadius: 10,
+                fontSize: 14,
               }}
             >
               Sign in
@@ -249,16 +235,12 @@ export default function CommentsSheet({ gameId, open, onClose, onCountChange }: 
             <button
               type="submit"
               disabled={post.isPending || draft.trim().length === 0}
+              className="fb-primary"
               style={{
-                minHeight: 44,
-                minWidth: 64,
-                borderRadius: 22,
-                border: 'none',
-                background: draft.trim() ? 'linear-gradient(135deg,#7b5cff,#ff3b8d)' : 'rgba(255,255,255,0.14)',
-                color: '#fff',
-                fontSize: 16,
-                fontWeight: 700,
-                cursor: draft.trim() ? 'pointer' : 'default',
+                minWidth: 68,
+                padding: '0 14px',
+                borderRadius: 10,
+                fontSize: 14,
               }}
             >
               {post.isPending ? '…' : 'Post'}

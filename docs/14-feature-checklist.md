@@ -13,7 +13,7 @@ Update this file whenever a feature lands or regresses.
 ## 1. Account
 - [x] Passwordless "pick a handle" sign-in (`/login`), session persists
 - [x] Sign-out (own profile)
-- [x] Own profile reachable from anywhere (bottom nav)
+- [x] Own profile reachable from the main nav (bottom on portrait phones, left on wide screens)
 - [x] Avatar initial + handle shown in the app chrome
 
 ## 2. Feed (Instagram-Reels behaviour)
@@ -24,6 +24,7 @@ Update this file whenever a feature lands or regresses.
 - [x] Infinite pagination (cursor from the API) with a loading card at the end
 - [x] Only the active card plays; neighbours are posters (memory rule: ≤3 iframes)
 - [x] Retry when the feed is empty / failed
+- [x] Left nav and separate game controls on desktop/wide landscape; bottom nav and edge-to-edge play on portrait phones
 
 ## 2b. Game input (touch/mouse inside a sandboxed card)
 - [x] Real pointer stream forwarded to the game: down / move / up / cancel
@@ -31,6 +32,7 @@ Update this file whenever a feature lands or regresses.
 - [x] Multi-touch pointer ids and pointer type forwarded
 - [x] Swipe controls work (snake steering, toss) — verified by flipping a Memory card and steering a snake
 - [x] Play-mode engagement: one tap enters the game, ✕ / Esc / wheel / rail returns to browsing
+- [x] Focus ball hides and restores app controls without resetting the active game
 - [x] Pause/resume/mute reach the guest (origin-checked, sandbox-safe)
 - [x] A game never freezes after its first frame (deferred pause is cleared on resume)
 
@@ -47,7 +49,7 @@ Update this file whenever a feature lands or regresses.
 ## 4. Create (vibecoding)
 - [x] `/studio` prompt → plan → generate → validate → publish
 - [x] Remix flow (`/studio?remix=<id>`)
-- [x] Create button visible in the app chrome (bottom nav + feed top bar)
+- [x] Create button visible in main navigation
 - [x] Progress UI shows stages, errors and the next saved checkpoint when available
 - [x] Resume latest unfinished attempt without replaying completed model stages
 - [ ] Continue a provider completion mid-stream or reattach to its active SSE connection

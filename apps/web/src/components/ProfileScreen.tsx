@@ -1,9 +1,11 @@
 'use client';
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useState, type CSSProperties } from 'react';
 import Link from 'next/link';
-import { BottomNav, TopBar } from './AppNav';
+import { BottomNav, TopBar, chromeBottom, chromeTop } from './AppNav';
+import { PosterArt } from './GameGrid';
+import { paletteFor } from '../lib/palette';
 
 type ProfileGame = {
   id: string;
@@ -40,7 +42,7 @@ class ProfileError extends Error {
   }
 }
 
-/** Mobile-first creator profile: header, follow CTA, remix-aware game grid. */
+/** Responsive creator profile: cabinet hero header, follow/studio CTAs, multi-column game grid. */
 export function ProfileScreen({ handle }: { handle: string }) {
   const queryClient = useQueryClient();
   const { data, isLoading, isError, error, refetch } = useQuery({
@@ -76,255 +78,260 @@ export function ProfileScreen({ handle }: { handle: string }) {
     if (!data || followBusy) return;
     setFollowBusy(true);
     const next = !isFollowing;
-    setFollowing(next); // optimistic
+    setFollowing(next);
     try {
       const res = await fetch(`/api/users/${data.user.id}/follow`, { method: next ? 'POST' : 'DELETE' });
       if (!res.ok) throw new Error('follow failed');
     } catch {
-      setFollowing(!next); // rollback
+      setFollowing(!next);
     } finally {
       setFollowBusy(false);
     }
   };
 
+  const shellStyle: CSSProperties = {
+    minHeight: '100dvh',
+    background: 'var(--fb-bg)',
+    color: 'var(--fb-ink-pure)',
+    paddingTop: `calc(${chromeTop}px + env(safe-area-inset-top, 0px) + 12px)`,
+    paddingBottom: `calc(${chromeBottom}px + env(safe-area-inset-bottom, 0px) + 16px)`,
+    boxSizing: 'border-box',
+  };
+
   if (isLoading) {
     return (
-      <main style={{ minHeight: '100dvh', background: '#0b0b10', color: '#fff', padding: 24 }}>
-        <div style={{ width: 240, height: 22, borderRadius: 6, background: 'rgba(255,255,255,0.14)' }} />
-        <div style={{ width: 320, height: 16, borderRadius: 6, background: 'rgba(255,255,255,0.10)', marginTop: 10 }} />
-      </main>
+      <div className="fb-content-shell" style={shellStyle}>
+        <TopBar title={`@${handle}`} />
+        <div className="fb-page-wrap">
+          <div style={{ width: 240, height: 22, borderRadius: 6, background: 'var(--fb-raised)' }} />
+          <div style={{ width: 320, height: 16, borderRadius: 6, background: 'var(--fb-surface)', marginTop: 10 }} />
+        </div>
+        <BottomNav />
+      </div>
     );
   }
 
   if (isError || !data) {
     return (
-      <main style={{ minHeight: '100dvh', background: '#0b0b10', color: '#fff', display: 'grid', placeItems: 'center' }}>
-        <div style={{ textAlign: 'center' }}>
-          <div style={{ fontSize: 18, fontWeight: 700 }}>
-            {(error as ProfileError | null)?.code === 'not_found' ? 'Profile not found' : 'Couldn’t load this profile'}
+      <div className="fb-content-shell" style={shellStyle}>
+        <TopBar title={`@${handle}`} />
+        <main style={{ minHeight: '70dvh', display: 'grid', placeItems: 'center', padding: 24 }}>
+          <div style={{ textAlign: 'center', maxWidth: 360 }}>
+            <div style={{ fontSize: 18, fontWeight: 750 }}>
+              {(error as ProfileError | null)?.code === 'not_found' ? 'Profile not found' : 'Couldn’t load this profile'}
+            </div>
+            <p style={{ marginTop: 6, fontSize: 14, color: 'var(--fb-muted)' }}>
+              {(error as ProfileError | null)?.code === 'not_found'
+                ? 'That creator does not exist — the link may be old.'
+                : 'Check your connection and try again.'}
+            </p>
+            <button
+              type="button"
+              onClick={() => refetch()}
+              className="fb-primary"
+              style={{ marginTop: 16, minWidth: 120, padding: '0 22px', fontSize: 15 }}
+            >
+              Retry
+            </button>
           </div>
-          <p style={{ marginTop: 6, fontSize: 14, opacity: 0.7 }}>
-            {(error as ProfileError | null)?.code === 'not_found'
-              ? 'That creator does not exist — the link may be old.'
-              : 'Check your connection and try again.'}
-          </p>
-          <button
-            type="button"
-            onClick={() => refetch()}
-            style={{ marginTop: 16, minWidth: 120, minHeight: 48, borderRadius: 24, border: 'none', background: '#fff', color: '#0b0b10', fontSize: 16, fontWeight: 700, cursor: 'pointer' }}
-          >
-            Retry
-          </button>
-        </div>
-      </main>
+        </main>
+        <BottomNav />
+      </div>
     );
   }
 
+  const avatarTheme = paletteFor(data.user.handle);
+
   return (
-    <main
-      style={{
-        minHeight: '100dvh',
-        background: '#0b0b10',
-        color: '#fff',
-        maxWidth: 560,
-        margin: '0 auto',
-        paddingTop: 'calc(48px + env(safe-area-inset-top, 0px))',
-        paddingBottom: 'calc(56px + env(safe-area-inset-bottom, 0px) + 24px)',
-      }}
-    >
+    <div className="fb-content-shell" style={shellStyle}>
       <TopBar title={`@${data.user.handle}`} />
-      {/* Header */}
-      <header
-        style={{
-          padding: '16px 16px 12px',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 12,
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-          <div
-            style={{
-              width: 72,
-              height: 72,
-              borderRadius: 36,
-              background: 'linear-gradient(140deg, #6366f1, #ec4899)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              fontSize: 28,
-              fontWeight: 800,
-              flexShrink: 0,
-            }}
-            aria-hidden
-          >
-            {data.user.handle.slice(0, 1).toUpperCase()}
-          </div>
-          <div style={{ minWidth: 0 }}>
-            <div style={{ fontSize: 20, fontWeight: 800, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {data.user.displayName ?? data.user.handle}
-            </div>
-            <div style={{ fontSize: 14, opacity: 0.7 }}>@{data.user.handle}</div>
-          </div>
-        </div>
-
-        {data.user.bio ? <p style={{ fontSize: 14, opacity: 0.85, margin: 0, lineHeight: 1.5 }}>{data.user.bio}</p> : null}
-
-        {data.viewer.isSelf ? (
-          <button
-            type="button"
-            onClick={async () => {
-              const { signOut } = await import('next-auth/react');
-              await signOut({ redirect: false });
-              window.location.href = '/';
-            }}
-            style={{
-              alignSelf: 'flex-start',
-              minHeight: 36,
-              padding: '0 14px',
-              borderRadius: 18,
-              border: '1px solid rgba(255,255,255,0.16)',
-              background: 'transparent',
-              color: 'rgba(255,255,255,0.7)',
-              fontSize: 13,
-              cursor: 'pointer',
-            }}
-          >
-            Sign out
-          </button>
-        ) : null}
-
-        {/* Counts */}
-        <div style={{ display: 'flex', gap: 20 }}>
-          {[
-            ['games', data.counts.games],
-            ['followers', data.counts.followers],
-            ['following', data.counts.following],
-          ].map(([label, n]) => (
-            <div key={String(label)} style={{ textAlign: 'center' }}>
-              <div style={{ fontSize: 18, fontWeight: 800 }}>{n}</div>
-              <div style={{ fontSize: 12, opacity: 0.65 }}>{label}</div>
-            </div>
-          ))}
-        </div>
-
-        {/* Follow / own-profile CTAs */}
-        {data.viewer.isSelf ? (
-          <div style={{ display: 'flex', gap: 10 }}>
-            <Link
-              href="/studio"
-              style={{
-                flex: 1,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                minHeight: 48,
-                borderRadius: 24,
-                background: 'linear-gradient(90deg, #6366f1, #ec4899)',
-                color: '#fff',
-                fontSize: 15,
-                fontWeight: 700,
-                textDecoration: 'none',
-              }}
-            >
-              ✨ Create a game
-            </Link>
-            <Link
-              href="/saved"
-              aria-label="Saved games"
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                minWidth: 48,
-                minHeight: 48,
-                borderRadius: 24,
-                background: 'rgba(255,255,255,0.12)',
-                color: '#fff',
-                textDecoration: 'none',
-                fontSize: 18,
-              }}
-            >
-              🔖
-            </Link>
-          </div>
-        ) : (
-          <button
-            type="button"
-            onClick={toggleFollow}
-            disabled={followBusy}
-            style={{
-              minHeight: 48,
-              borderRadius: 24,
-              border: 'none',
-              background: isFollowing ? 'rgba(255,255,255,0.12)' : 'linear-gradient(90deg, #6366f1, #ec4899)',
-              color: '#fff',
-              fontSize: 15,
-              fontWeight: 700,
-              cursor: 'pointer',
-              opacity: followBusy ? 0.6 : 1,
-            }}
-          >
-            {isFollowing ? '✓ Following' : '+ Follow'}
-          </button>
-        )}
-      </header>
-
-      {/* Game grid */}
-      {deletionError ? <p role="alert" style={{ padding: '0 16px', color: '#fca5a5' }}>{deletionError}</p> : null}
-      <section style={{ padding: '8px 16px', display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 12 }}>
-        {data.games.map((game) => (
-          <div key={game.id} style={{ minWidth: 0 }}>
-          <Link
-            href={`/g/${game.id}`}
-            style={{
-              display: 'block',
-              background: 'rgba(255,255,255,0.06)',
-              borderRadius: 14,
-              overflow: 'hidden',
-              border: '1px solid rgba(255,255,255,0.08)',
-              color: '#fff',
-              textDecoration: 'none',
-            }}
-          >
-            <div
-              style={{
-                aspectRatio: '9 / 12',
-                background: 'linear-gradient(160deg, #17203a 0%, #0b0b10 80%)',
-                display: 'flex',
-                alignItems: 'flex-end',
-                padding: 10,
-                boxSizing: 'border-box',
-              }}
-            >
-              <div style={{ fontSize: 13, fontWeight: 700, lineHeight: 1.3 }}>{game.title}</div>
-            </div>
-            <div style={{ padding: '8px 10px 10px' }}>
-              {game.forkedFrom ? (
-                <div style={{ fontSize: 11, opacity: 0.65, marginBottom: 4 }}>🔁 remix of {game.forkedFrom.title}</div>
-              ) : null}
-              <div style={{ display: 'flex', gap: 10, fontSize: 11, opacity: 0.7 }}>
-                <span>♥ {game.counts.likes}</span>
-                <span>▶ {game.counts.plays}</span>
-                <span>🔁 {game.counts.remixes}</span>
+      <main className="fb-page-wrap">
+        <header className="fb-profile-hero">
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+              <div
+                style={{
+                  width: 68,
+                  height: 68,
+                  borderRadius: 18,
+                  background: avatarTheme.avatarBg,
+                  color: avatarTheme.avatarInk,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  fontSize: 26,
+                  fontWeight: 850,
+                  flexShrink: 0,
+                  boxShadow: `0 8px 24px -10px ${avatarTheme.glow}`,
+                }}
+                aria-hidden
+              >
+                {data.user.handle.slice(0, 1).toUpperCase()}
+              </div>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 22, fontWeight: 800, color: 'var(--fb-ink-pure)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {data.user.displayName ?? data.user.handle}
+                </div>
+                <div style={{ fontSize: 14, color: 'var(--fb-muted)' }}>@{data.user.handle}</div>
               </div>
             </div>
-          </Link>
-          {data.viewer.isSelf ? (
-            <button type="button" aria-label={`Delete game: ${game.title}`} disabled={deletingGame !== null}
-              onClick={() => void removeGame(game)} className="mt-1 min-h-12 w-full rounded-lg border border-red-900/70 text-xs text-red-300 disabled:opacity-40">
-              {deletingGame === game.id ? 'Deleting…' : 'Delete game'}
-            </button>
-          ) : null}
+
+            {data.user.bio ? <p style={{ fontSize: 14, color: 'var(--fb-ink)', opacity: 0.9, margin: 0, lineHeight: 1.5, maxWidth: 560 }}>{data.user.bio}</p> : null}
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+              {[
+                ['games', data.counts.games],
+                ['followers', data.counts.followers],
+                ['following', data.counts.following],
+              ].map(([label, n]) => (
+                <div
+                  key={String(label)}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'baseline',
+                    gap: 6,
+                    padding: '6px 12px',
+                    borderRadius: 10,
+                    background: 'var(--fb-bg)',
+                    border: '1px solid var(--fb-line)',
+                  }}
+                >
+                  <span style={{ fontSize: 15, fontWeight: 800, color: 'var(--fb-ink)', fontVariantNumeric: 'tabular-nums' }}>{n}</span>
+                  <span style={{ fontSize: 12, color: 'var(--fb-muted)' }}>{label}</span>
+                </div>
+              ))}
+            </div>
           </div>
-        ))}
+
+          <div className="fb-profile-actions">
+            {data.viewer.isSelf ? (
+              <>
+                <Link
+                  href="/studio"
+                  className="fb-primary"
+                  style={{ padding: '0 20px', fontSize: 14, gap: 8 }}
+                >
+                  + Create a game
+                </Link>
+                <Link
+                  href="/saved"
+                  aria-label="Saved games"
+                  className="fb-quiet-button"
+                  style={{ minHeight: 44, padding: '0 14px', fontSize: 13 }}
+                >
+                  Saved
+                </Link>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const { signOut } = await import('next-auth/react');
+                    await signOut({ redirect: false });
+                    window.location.href = '/';
+                  }}
+                  className="fb-quiet-button"
+                  style={{ minHeight: 44, padding: '0 14px', fontSize: 13, color: 'var(--fb-muted)' }}
+                >
+                  Sign out
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={toggleFollow}
+                disabled={followBusy}
+                className={isFollowing ? 'fb-quiet-button' : 'fb-primary'}
+                style={{ minHeight: 44, minWidth: 132, padding: '0 20px', fontSize: 14, opacity: followBusy ? 0.6 : 1 }}
+              >
+                {isFollowing ? '✓ Following' : '+ Follow'}
+              </button>
+            )}
+          </div>
+        </header>
+
+        <div className="fb-kicker" style={{ marginBottom: 10 }}>
+          Published games ({data.games.length})
+        </div>
+
+        {deletionError ? <p role="alert" style={{ color: 'var(--fb-danger)', fontSize: 13, marginBottom: 10 }}>{deletionError}</p> : null}
+
         {data.games.length === 0 ? (
-          <div style={{ gridColumn: '1 / -1', textAlign: 'center', padding: '32px 0', opacity: 0.6, fontSize: 14 }}>
+          <div
+            style={{
+              textAlign: 'center',
+              padding: '36px 16px',
+              borderRadius: 14,
+              border: '1px dashed var(--fb-line)',
+              background: 'var(--fb-surface)',
+              color: 'var(--fb-muted)',
+              fontSize: 14,
+            }}
+          >
             No published games yet.
           </div>
-        ) : null}
-      </section>
+        ) : (
+          <section className="fb-game-grid">
+            {data.games.map((game) => {
+              const theme = paletteFor(game.id || game.title);
+              return (
+                <div
+                  key={game.id}
+                  className="fb-poster-card"
+                  style={{ '--fb-card-accent': theme.borderHover } as CSSProperties}
+                >
+                  <Link
+                    href={`/g/${game.id}`}
+                    style={{ color: 'inherit', textDecoration: 'none', display: 'flex', flexDirection: 'column', flex: 1 }}
+                  >
+                    <PosterArt title={game.title} primaryTag={game.tags[0]} theme={theme} />
+
+                    <div style={{ padding: '10px 12px 10px', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      <div style={{ fontSize: 14, fontWeight: 750, color: 'var(--fb-ink-pure)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {game.title}
+                      </div>
+                      {game.forkedFrom ? (
+                        <div style={{ fontSize: 11, color: 'var(--fb-orchid)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          ↻ remix of {game.forkedFrom.title}
+                        </div>
+                      ) : null}
+                      <div style={{ display: 'flex', gap: 10, fontSize: 11, color: 'var(--fb-muted)', fontVariantNumeric: 'tabular-nums' }}>
+                        <span><span style={{ color: 'var(--fb-pink)' }}>♥</span> {game.counts.likes}</span>
+                        <span><span style={{ color: 'var(--fb-amber)' }}>▶</span> {game.counts.plays}</span>
+                        <span><span style={{ color: 'var(--fb-orchid)' }}>↻</span> {game.counts.remixes}</span>
+                      </div>
+                    </div>
+                  </Link>
+
+                  {data.viewer.isSelf ? (
+                    <div style={{ padding: '0 10px 10px' }}>
+                      <button
+                        type="button"
+                        aria-label={`Delete game: ${game.title}`}
+                        disabled={deletingGame !== null}
+                        onClick={() => void removeGame(game)}
+                        style={{
+                          width: '100%',
+                          minHeight: 38,
+                          borderRadius: 8,
+                          border: '1px solid rgba(255, 123, 138, 0.28)',
+                          background: 'rgba(255, 123, 138, 0.08)',
+                          color: '#ffb3bc',
+                          fontSize: 12,
+                          fontWeight: 650,
+                          cursor: deletingGame ? 'default' : 'pointer',
+                          opacity: deletingGame !== null ? 0.45 : 1,
+                        }}
+                      >
+                        {deletingGame === game.id ? 'Deleting…' : 'Delete game'}
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </section>
+        )}
+      </main>
       <BottomNav />
-    </main>
+    </div>
   );
 }

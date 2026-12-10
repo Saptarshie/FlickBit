@@ -1,4 +1,11 @@
-import type { AiProvider } from './types';
+import type {
+  AiCallMeta,
+  AiProvider,
+  ChatCompletionResult,
+  ChatToolCall,
+  ChatToolDefinition,
+  ChatTurnMessage,
+} from './types';
 
 /**
  * OpenAI-compatible chat-completions provider.
@@ -41,7 +48,20 @@ type ChatMessage = {
 };
 
 type ChatResponse = {
-  choices?: { message?: { content?: string | null; reasoning_content?: string | null }; finish_reason?: string }[];
+  choices?: {
+    message?: {
+      content?: string | null;
+      reasoning_content?: string | null;
+      reasoning?: string | null;
+      tool_calls?: Array<{
+        id?: string;
+        type?: 'function';
+        function?: { name?: string; arguments?: string };
+      }>;
+    };
+    finish_reason?: string;
+  }[];
+  usage?: { prompt_tokens?: number; completion_tokens?: number };
   error?: { message?: string; code?: string };
 };
 
@@ -64,9 +84,9 @@ export class OpenAiCompatProvider implements AiProvider {
     // 64k output per call. Large enough for a 200 KB artifact in one completion, and the
     // continuation loop below splices a second window on when a file runs longer.
     this.maxTokens = opts.maxTokens ?? 64_000;
-    // Idle timeout between streamed chunks. Long games stream for minutes, so
-    // this must be generous; a dead socket still aborts promptly.
-    this.timeoutMs = opts.timeoutMs ?? 120_000;
+    // Idle timeout between streamed chunks (and time-to-first-byte while a reasoning
+    // model thinks). Aligned with the 900s per-call stage budget.
+    this.timeoutMs = opts.timeoutMs ?? 900_000;
     this.fetchImpl = opts.fetchImpl ?? fetch;
   }
 
@@ -79,6 +99,7 @@ export class OpenAiCompatProvider implements AiProvider {
       signal?: AbortSignal;
       effort?: 'low' | 'medium' | 'high';
       onUsage?: (usage: { prompt: number; completion: number }) => void;
+      onMeta?: (meta: AiCallMeta) => void;
     } = {}
   ): Promise<string> {
     const messages: ChatMessage[] = [];
@@ -98,10 +119,26 @@ export class OpenAiCompatProvider implements AiProvider {
       messages.push({ role: 'user', content: prompt });
     }
 
+    let continuations = 0;
+    let firstTtftMs: number | undefined;
+    let combinedReasoning = '';
+    const recordAttemptMeta = (res: { finishReason: string; reasoning?: string; ttftMs?: number }) => {
+      if (firstTtftMs === undefined && res.ttftMs !== undefined) firstTtftMs = res.ttftMs;
+      if (res.reasoning) combinedReasoning += (combinedReasoning ? '\n---\n' : '') + res.reasoning;
+      options.onMeta?.({
+        ...(firstTtftMs !== undefined ? { ttftMs: firstTtftMs } : {}),
+        finishReason: res.finishReason,
+        continuations,
+        ...(combinedReasoning ? { reasoning: combinedReasoning } : {}),
+      });
+    };
+
     let result = await this.complete(messages, options.temperature, this.maxTokens, options.signal, options.effort, options.onUsage);
+    recordAttemptMeta(result);
     if (result.content.trim().length === 0) {
       // Reasoning models can spend the whole budget thinking. Retry once bigger.
       result = await this.complete(messages, options.temperature, this.maxTokens, options.signal, options.effort, options.onUsage);
+      recordAttemptMeta(result);
     }
     if (result.content.trim().length === 0) {
       throw new Error(
@@ -113,7 +150,8 @@ export class OpenAiCompatProvider implements AiProvider {
     // Truncated mid-file: ask for the continuation and splice it on.
     let full = result.content;
     const looksComplete = () => /<\/html>\s*$/i.test(full.trim());
-    for (let i = 0; i < 3 && result.finishReason === 'length' && !looksComplete(); i += 1) {
+    for (let i = 0; i < 4 && result.finishReason === 'length' && !looksComplete(); i += 1) {
+      continuations += 1;
       const continuation = await this.complete(
         [
           ...messages,
@@ -131,6 +169,7 @@ export class OpenAiCompatProvider implements AiProvider {
         options.effort,
         options.onUsage
       );
+      recordAttemptMeta(continuation);
       if (continuation.content.trim().length === 0) break;
       full += continuation.content;
       result = continuation;
@@ -149,25 +188,106 @@ export class OpenAiCompatProvider implements AiProvider {
     return full;
   }
 
+  async generateChat(
+    messages: ChatTurnMessage[],
+    options: {
+      tools?: ChatToolDefinition[];
+      toolChoice?: 'auto' | 'none';
+      temperature?: number;
+      maxTokens?: number;
+      signal?: AbortSignal;
+      effort?: 'low' | 'medium' | 'high';
+      onUsage?: (usage: { prompt: number; completion: number }) => void;
+      onMeta?: (meta: AiCallMeta) => void;
+    } = {},
+  ): Promise<ChatCompletionResult> {
+    const payloadMessages = messages.map((m) => {
+      if (m.role === 'assistant') {
+        return {
+          role: 'assistant' as const,
+          content: m.content,
+          ...(m.reasoning_content !== undefined ? { reasoning_content: m.reasoning_content } : {}),
+          ...(m.tool_calls && m.tool_calls.length > 0 ? { tool_calls: m.tool_calls } : {}),
+        };
+      }
+      if (m.role === 'tool') {
+        return {
+          role: 'tool' as const,
+          tool_call_id: m.tool_call_id,
+          ...(m.name ? { name: m.name } : {}),
+          content: m.content,
+        };
+      }
+      return { role: m.role, content: m.content };
+    });
+
+    const baseMaxTokens = options.maxTokens ?? this.maxTokens;
+    let result!: { content: string; toolCalls: ChatToolCall[]; finishReason: string; reasoning?: string; ttftMs?: number };
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      const budget =
+        attempt === 1
+          ? baseMaxTokens
+          : result.finishReason === 'length'
+            ? Math.max(baseMaxTokens, 16_384)
+            : baseMaxTokens;
+      result = await this.complete(
+        payloadMessages as ChatMessage[],
+        options.temperature,
+        budget,
+        options.signal,
+        options.effort,
+        options.onUsage,
+        options.tools,
+        options.toolChoice,
+      );
+      if (result.content.trim().length > 0 || result.toolCalls.length > 0) break;
+      options.signal?.throwIfAborted();
+    }
+
+    const estPromptTokens = Math.ceil(JSON.stringify(payloadMessages).length / 3.5);
+    options.onMeta?.({
+      ...(result.ttftMs !== undefined ? { ttftMs: result.ttftMs } : {}),
+      finishReason: result.finishReason,
+      ...(result.reasoning ? { reasoning: result.reasoning } : {}),
+      toolCallsCount: result.toolCalls.length,
+      messagesCount: payloadMessages.length,
+      estimatedPromptTokens: estPromptTokens,
+    });
+
+    return {
+      content: result.content,
+      ...(result.reasoning ? { reasoningContent: result.reasoning } : {}),
+      toolCalls: result.toolCalls,
+      finishReason: result.finishReason,
+      ...(result.ttftMs !== undefined ? { ttftMs: result.ttftMs } : {}),
+    };
+  }
+
   private async complete(
     messages: ChatMessage[],
     temperature: number | undefined,
     maxTokens: number,
     signal?: AbortSignal,
     effort?: 'low' | 'medium' | 'high',
-    onUsage?: (usage: { prompt: number; completion: number }) => void
-  ): Promise<{ content: string; finishReason: string }> {
+    onUsage?: (usage: { prompt: number; completion: number }) => void,
+    tools?: ChatToolDefinition[],
+    toolChoice?: 'auto' | 'none',
+  ): Promise<{ content: string; toolCalls: ChatToolCall[]; finishReason: string; reasoning?: string; ttftMs?: number }> {
+    const startedAt = Date.now();
+    let ttftMs: number | undefined;
     const controller = new AbortController();
     // A caller's abort (the studio's Stop, or a browser that went away) ends the request
     // now instead of when the model finishes talking.
     const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
     requestSignal.throwIfAborted();
-    // Idle timeout: a long artifact can stream for many minutes, but a stalled
-    // socket should not hang the job. Every chunk re-arms the timer.
-    let timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    // Idle timeout: a long artifact or reasoning pause can take minutes, but a
+    // genuinely stalled socket should still abort cleanly with a clear reason.
+    const abortIdle = () =>
+      controller.abort(new Error(`LLM idle timeout after ${Math.round(this.timeoutMs / 1000)}s (model=${this.model}).`));
+    let timer = setTimeout(abortIdle, this.timeoutMs);
     const bump = () => {
       clearTimeout(timer);
-      timer = setTimeout(() => controller.abort(), this.timeoutMs);
+      timer = setTimeout(abortIdle, this.timeoutMs);
     };
 
     try {
@@ -184,6 +304,8 @@ export class OpenAiCompatProvider implements AiProvider {
           stream: true,
           stream_options: { include_usage: true },
           ...(temperature === undefined ? {} : { temperature }),
+          ...(tools && tools.length > 0 ? { tools } : {}),
+          ...(tools && tools.length > 0 && toolChoice ? { tool_choice: toolChoice } : {}),
           // Verified against the gateway for both studio models: an unknown value is a
           // 400, so this is only ever sent when the caller chose a level.
           ...(effort === undefined ? {} : { reasoning_effort: effort }),
@@ -208,12 +330,15 @@ export class OpenAiCompatProvider implements AiProvider {
       const decoder = new TextDecoder();
       let buffer = '';
       let content = '';
+      let reasoning = '';
       let finishReason = 'stop';
       let sawEvent = false;
+      const toolMap = new Map<number, { id: string; name: string; arguments: string }>();
 
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
+        if (ttftMs === undefined) ttftMs = Date.now() - startedAt;
         bump();
         buffer += decoder.decode(value, { stream: true });
 
@@ -240,7 +365,17 @@ export class OpenAiCompatProvider implements AiProvider {
           }
           const choice = chunk.choices?.[0];
           const delta = choice?.delta?.content;
+          const rDelta = choice?.delta?.reasoning_content ?? choice?.delta?.reasoning;
           if (delta) content += delta;
+          if (rDelta) reasoning += rDelta;
+          for (const tc of choice?.delta?.tool_calls ?? []) {
+            const idx = tc.index ?? 0;
+            const cur = toolMap.get(idx) ?? { id: tc.id || `call_${idx}`, name: '', arguments: '' };
+            if (tc.id) cur.id = tc.id;
+            if (tc.function?.name) cur.name += tc.function.name;
+            if (tc.function?.arguments) cur.arguments += tc.function.arguments;
+            toolMap.set(idx, cur);
+          }
           if (choice?.finish_reason) finishReason = choice.finish_reason;
         }
       }
@@ -248,10 +383,28 @@ export class OpenAiCompatProvider implements AiProvider {
       // Some gateways answer a `stream: true` request with a single JSON body.
       if (!sawEvent) {
         const trimmed = buffer.trim() || content.trim();
-        if (trimmed.startsWith('{')) return parseChatResponse(trimmed);
+        if (trimmed.startsWith('{')) {
+          const parsed = parseChatResponse(trimmed, onUsage);
+          return { ...parsed, ttftMs: ttftMs ?? Date.now() - startedAt };
+        }
       }
 
-      return { content, finishReason };
+      const toolCalls: ChatToolCall[] = [...toolMap.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .filter(([, v]) => v.name.length > 0)
+        .map(([, v]) => ({
+          id: v.id,
+          type: 'function' as const,
+          function: { name: v.name, arguments: v.arguments || '{}' },
+        }));
+
+      return {
+        content,
+        toolCalls,
+        finishReason,
+        ...(reasoning ? { reasoning } : {}),
+        ...(ttftMs !== undefined ? { ttftMs } : {}),
+      };
     } finally {
       clearTimeout(timer);
     }
@@ -259,13 +412,29 @@ export class OpenAiCompatProvider implements AiProvider {
 }
 
 type StreamChunk = {
-  choices?: { delta?: { content?: string | null; reasoning_content?: string | null }; finish_reason?: string | null }[];
+  choices?: {
+    delta?: {
+      content?: string | null;
+      reasoning_content?: string | null;
+      reasoning?: string | null;
+      tool_calls?: Array<{
+        index?: number;
+        id?: string;
+        type?: 'function';
+        function?: { name?: string; arguments?: string };
+      }>;
+    };
+    finish_reason?: string | null;
+  }[];
   usage?: { prompt_tokens?: number; completion_tokens?: number };
   error?: { message?: string };
 };
 
 /** Parse a non-streamed chat-completions body. */
-function parseChatResponse(text: string): { content: string; finishReason: string } {
+function parseChatResponse(
+  text: string,
+  onUsage?: (usage: { prompt: number; completion: number }) => void,
+): { content: string; toolCalls: ChatToolCall[]; finishReason: string; reasoning?: string } {
   let json: ChatResponse;
   try {
     json = JSON.parse(text) as ChatResponse;
@@ -273,10 +442,29 @@ function parseChatResponse(text: string): { content: string; finishReason: strin
     throw new Error(`LLM returned non-JSON response: ${text.slice(0, 300)}`);
   }
   if (json.error?.message) throw new Error(`LLM error: ${json.error.message}`);
+  if (json.usage && onUsage) {
+    onUsage({
+      prompt: Number(json.usage.prompt_tokens ?? 0),
+      completion: Number(json.usage.completion_tokens ?? 0),
+    });
+  }
   const choice = json.choices?.[0];
+  const reasoning = choice?.message?.reasoning_content ?? choice?.message?.reasoning ?? undefined;
+  const toolCalls: ChatToolCall[] = (choice?.message?.tool_calls ?? [])
+    .filter((tc) => Boolean(tc.function?.name))
+    .map((tc, i) => ({
+      id: tc.id || `call_${i}`,
+      type: 'function' as const,
+      function: {
+        name: tc.function!.name!,
+        arguments: tc.function?.arguments ?? '{}',
+      },
+    }));
   return {
     content: choice?.message?.content ?? '',
+    toolCalls,
     finishReason: choice?.finish_reason ?? 'stop',
+    ...(reasoning ? { reasoning } : {}),
   };
 }
 

@@ -603,6 +603,22 @@ export const SHIM_SOURCE = String.raw`
   // and a single "active target" made the second finger evict the first: the joystick
   // lost its capture and its moves were delivered to whatever sat under the new point.
   var pointers = {};
+  var primaryPointerId = null;
+
+  function makeTouch(id, target, x, y) {
+    var scrollX = w.scrollX || w.pageXOffset || 0;
+    var scrollY = w.scrollY || w.pageYOffset || 0;
+    return new w.Touch({
+      identifier: Number(id),
+      target: target,
+      clientX: x,
+      clientY: y,
+      pageX: x + scrollX,
+      pageY: y + scrollY,
+      screenX: x,
+      screenY: y
+    });
+  }
 
   function liveTouches(exceptId, el) {
     var list = [];
@@ -610,7 +626,7 @@ export const SHIM_SOURCE = String.raw`
       if (!Object.prototype.hasOwnProperty.call(pointers, key)) { continue; }
       if (String(key) === String(exceptId)) { continue; }
       var rec = pointers[key];
-      try { list.push(new w.Touch({ identifier: Number(key), target: rec.target || el, clientX: rec.x, clientY: rec.y })); } catch (e) {}
+      try { list.push(makeTouch(key, rec.target || el, rec.x, rec.y)); } catch (e) {}
     }
     return list;
   }
@@ -653,12 +669,12 @@ export const SHIM_SOURCE = String.raw`
     var kind = String(p.kind || 'tap');
     var x = Number(p.x) || 0;
     var y = Number(p.y) || 0;
-    var pointerId = Number(p.pointerId) || 1;
+    var pointerId = (p.pointerId !== undefined && p.pointerId !== null && isFinite(Number(p.pointerId))) ? Number(p.pointerId) : 1;
     var pointerType = p.pointerType || 'touch';
     var buttons = p.buttons === 0 ? 0 : 1;
     var doc = w.document;
     var hit = null;
-    try { hit = doc.elementFromPoint(x, y) || doc.body; } catch (e) { hit = doc.body; }
+    try { hit = doc.elementFromPoint(x, y) || (doc.querySelector && doc.querySelector('canvas')) || doc.body; } catch (e) { hit = doc.body; }
     if (!hit) { return; }
 
     // Pointer capture by hand: a game listening on its canvas keeps receiving
@@ -666,28 +682,49 @@ export const SHIM_SOURCE = String.raw`
     // setPointerCapture behaviour games expect.
     var held = pointers[pointerId];
     var el = (kind === 'move' || kind === 'up' || kind === 'cancel') && held && held.target ? held.target : hit;
-    if (kind === 'down' || kind === 'tap') { pointers[pointerId] = { target: hit, x: x, y: y }; }
+    if (kind === 'down' || kind === 'tap') {
+      if (primaryPointerId === null) { primaryPointerId = pointerId; }
+      pointers[pointerId] = { target: hit, x: x, y: y };
+    }
     if (kind === 'move' && held) { held.x = x; held.y = y; }
+    var isPrimary = primaryPointerId === null || primaryPointerId === pointerId;
+
+    function mouse(type) {
+      var ev;
+      try {
+        ev = new w.MouseEvent(type, {
+          clientX: x, clientY: y, bubbles: true, cancelable: true,
+          button: 0,
+          buttons: type === 'mouseup' ? 0 : buttons
+        });
+        try {
+          Object.defineProperty(ev, 'pageX', { value: x + (w.scrollX || w.pageXOffset || 0) });
+          Object.defineProperty(ev, 'pageY', { value: y + (w.scrollY || w.pageYOffset || 0) });
+        } catch (ePage) {}
+      } catch (e) { return; }
+      try { el.dispatchEvent(ev); } catch (e2) {}
+    }
 
     function pointer(type) {
       var ev;
       try {
         ev = new w.PointerEvent(type, {
           clientX: x, clientY: y, bubbles: true, cancelable: true,
-          pointerId: pointerId, pointerType: pointerType, isPrimary: pointerId === 1,
+          pointerId: pointerId, pointerType: pointerType, isPrimary: isPrimary,
           buttons: type === 'pointerup' || type === 'pointercancel' ? 0 : buttons,
           pressure: type === 'pointerup' || type === 'pointercancel' ? 0 : 0.5
         });
       } catch (e) {
         var name = type === 'pointerdown' ? 'mousedown' : (type === 'pointerup' ? 'mouseup' : 'mousemove');
-        ev = new w.MouseEvent(name, { clientX: x, clientY: y, bubbles: true, cancelable: true });
+        mouse(name);
+        return;
       }
       try { el.dispatchEvent(ev); } catch (e) {}
     }
     function touch(type) {
       try {
         if (!w.Touch || !w.TouchEvent) { return; }
-        var t = new w.Touch({ identifier: pointerId, target: el, clientX: x, clientY: y });
+        var t = makeTouch(pointerId, el, x, y);
         var ended = type === 'touchend' || type === 'touchcancel';
         // touches is every finger still down, not just this one: a game that walks
         // e.touches to decide which half of the screen is held needs to see both.
@@ -701,20 +738,35 @@ export const SHIM_SOURCE = String.raw`
       } catch (e) {}
     }
 
-    if (kind === 'tap') {
-      touch('touchstart'); pointer('pointerdown'); pointer('pointerup'); touch('touchend');
-    } else if (kind === 'down') {
-      touch('touchstart'); pointer('pointerdown');
-    } else if (kind === 'move') {
-      touch('touchmove'); pointer('pointermove');
-    } else if (kind === 'up') {
-      pointer('pointerup'); touch('touchend');
+    function clearPointer() {
       delete pointers[pointerId];
-    } else if (kind === 'cancel') {
-      pointer('pointercancel'); touch('touchcancel');
-      delete pointers[pointerId];
+      if (primaryPointerId === pointerId) {
+        primaryPointerId = null;
+        for (var k in pointers) {
+          if (Object.prototype.hasOwnProperty.call(pointers, k)) { primaryPointerId = Number(k); break; }
+        }
+      }
     }
-    if (kind === 'tap') { delete pointers[pointerId]; }
+
+    if (kind === 'tap') {
+      if (pointerType === 'mouse') { pointer('pointerdown'); mouse('mousedown'); pointer('pointerup'); mouse('mouseup'); }
+      else { touch('touchstart'); pointer('pointerdown'); pointer('pointerup'); touch('touchend'); }
+      clearPointer();
+    } else if (kind === 'down') {
+      if (pointerType === 'mouse') { pointer('pointerdown'); mouse('mousedown'); }
+      else { touch('touchstart'); pointer('pointerdown'); }
+    } else if (kind === 'move') {
+      if (pointerType === 'mouse') { pointer('pointermove'); mouse('mousemove'); }
+      else { touch('touchmove'); pointer('pointermove'); }
+    } else if (kind === 'up') {
+      if (pointerType === 'mouse') { pointer('pointerup'); mouse('mouseup'); }
+      else { pointer('pointerup'); touch('touchend'); }
+      clearPointer();
+    } else if (kind === 'cancel') {
+      if (pointerType === 'mouse') { pointer('pointercancel'); }
+      else { pointer('pointercancel'); touch('touchcancel'); }
+      clearPointer();
+    }
   }
 
   w.addEventListener('message', function (ev) {

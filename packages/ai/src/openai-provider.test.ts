@@ -104,6 +104,101 @@ describe('OpenAiCompatProvider', () => {
     const p = new OpenAiCompatProvider({ ...base, fetchImpl: impl });
     await expect(p.generateText('hi')).rejects.toThrow(/429/);
   });
+
+  it('aborts stalled requests with a descriptive idle-timeout error', async () => {
+    const impl = ((_url: string, init: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+      })) as unknown as typeof fetch;
+    const p = new OpenAiCompatProvider({ ...base, timeoutMs: 25, fetchImpl: impl });
+    await expect(p.generateText('hi')).rejects.toThrow(/LLM idle timeout after 0s/);
+  });
+
+  it('streams tool_calls and reasoning_content cleanly in generateChat and preserves them on assistant history', async () => {
+    const calls: unknown[] = [];
+    const chunks = [
+      'data: {"choices":[{"delta":{"reasoning_content":"check hub "}}]}\n\n',
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"tc1","type":"function","function":{"name":"read_","arguments":"{\\"path\\":"}}]}}]}\n\n',
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"file","arguments":"\\"src/main.js\\"}"}}]}}]}\n\n',
+      'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":50,"completion_tokens":20}}\n\n',
+      'data: [DONE]\n\n',
+    ];
+    const impl = (async (_url: string, init: RequestInit) => {
+      calls.push(JSON.parse(String(init.body)));
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const enc = new TextEncoder();
+          for (const c of chunks) controller.enqueue(enc.encode(c));
+          controller.close();
+        },
+      });
+      return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    }) as unknown as typeof fetch;
+
+    const p = new OpenAiCompatProvider({ ...base, fetchImpl: impl });
+    const res = await p.generateChat([
+      { role: 'system', content: 'sys' },
+      { role: 'user', content: 'check src/main.js' },
+      { role: 'assistant', content: null, reasoning_content: 'prior think', tool_calls: [{ id: 'tc0', type: 'function', function: { name: 'list_files', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'tc0', name: 'list_files', content: '["src/main.js"]' },
+    ], {
+      tools: [{ type: 'function', function: { name: 'read_file', description: 'Read', parameters: { type: 'object' } } }],
+      toolChoice: 'auto',
+    });
+
+    expect(res.reasoningContent).toBe('check hub ');
+    expect(res.finishReason).toBe('tool_calls');
+    expect(res.toolCalls).toEqual([{ id: 'tc1', type: 'function', function: { name: 'read_file', arguments: '{"path":"src/main.js"}' } }]);
+    const sent = calls[0] as { messages: Array<{ reasoning_content?: string }>; tools?: unknown[] };
+    expect(sent.messages[2]?.reasoning_content).toBe('prior think');
+    expect(sent.tools).toHaveLength(1);
+  });
+
+  it('reads OpenRouter delta.reasoning and retries generateChat once on empty reasoning-only reply', async () => {
+    const reqs: Array<{ max_tokens?: number }> = [];
+    let attempt = 0;
+    const impl = (async (_url: string, init?: RequestInit) => {
+      attempt += 1;
+      reqs.push(JSON.parse(String(init?.body)));
+      if (attempt === 1) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: { content: '', reasoning: 'exhausted budget thinking' },
+                finish_reason: 'length',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: 'fixed',
+                reasoning: 'quick check',
+                tool_calls: [{ id: 't1', type: 'function', function: { name: 'list_files', arguments: '{}' } }],
+              },
+              finish_reason: 'tool_calls',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as unknown as typeof fetch;
+
+    const p = new OpenAiCompatProvider({ ...base, maxTokens: 4096, fetchImpl: impl });
+    const res = await p.generateChat([{ role: 'user', content: 'hi' }]);
+
+    expect(attempt).toBe(2);
+    expect(reqs[0]?.max_tokens).toBe(4096);
+    expect(reqs[1]?.max_tokens).toBe(16384);
+    expect(res.reasoningContent).toBe('quick check');
+    expect(res.toolCalls).toHaveLength(1);
+  });
 });
 
 describe('providerFromEnv', () => {

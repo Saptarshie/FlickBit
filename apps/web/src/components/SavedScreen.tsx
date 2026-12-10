@@ -14,43 +14,40 @@ export default function SavedScreen() {
   });
 
   if (isLoading) {
-    return <div style={{ padding: '0 12px', opacity: 0.6, fontSize: 14 }}>Loading saved games…</div>;
+    return <div className="fb-page-wrap" style={{ color: 'var(--fb-muted)', fontSize: 14 }}>Loading saved games…</div>;
   }
 
   if (isError && error instanceof RequestError && error.status === 401) {
     return (
-      <div style={{ padding: '24px 16px', textAlign: 'center' }}>
-        <div style={{ fontSize: 16, fontWeight: 700 }}>Sign in to save games</div>
-        <div style={{ opacity: 0.65, fontSize: 14, marginTop: 6 }}>Your saves live with your account.</div>
-        <Link
-          href="/login?next=/saved"
-          style={{
-            display: 'inline-block',
-            marginTop: 14,
-            padding: '12px 20px',
-            borderRadius: 24,
-            background: 'linear-gradient(135deg,#7b5cff,#ff3b8d)',
-            color: '#fff',
-            textDecoration: 'none',
-            fontWeight: 700,
-            fontSize: 14,
-          }}
-        >
-          Sign in
-        </Link>
+      <div className="fb-narrow-wrap" style={{ paddingTop: 40, textAlign: 'center' }}>
+        <div style={{ padding: 28, borderRadius: 16, background: 'var(--fb-surface)', border: '1px solid var(--fb-line)' }}>
+          <div style={{ fontSize: 17, fontWeight: 750, color: 'var(--fb-ink-pure)' }}>Sign in to save games</div>
+          <div style={{ color: 'var(--fb-muted)', fontSize: 14, marginTop: 6 }}>Your saves live with your account.</div>
+          <Link
+            href="/login?next=/saved"
+            className="fb-primary"
+            style={{ marginTop: 16, padding: '0 22px', fontSize: 14 }}
+          >
+            Sign in
+          </Link>
+        </div>
       </div>
     );
   }
 
   if (isError) {
     return (
-      <div style={{ padding: '0 12px' }}>
-        <button type="button" onClick={() => refetch()} style={{ background: 'none', border: 'none', color: '#8ab4ff', fontSize: 14, padding: 0, cursor: 'pointer' }}>
+      <div className="fb-page-wrap">
+        <button type="button" onClick={() => refetch()} className="fb-quiet-button">
           Could not load saves — retry
         </button>
       </div>
     );
   }
 
-  return <GameGrid games={data?.games ?? []} emptyMessage="Nothing saved yet. Tap the bookmark on a game." />;
+  return (
+    <div className="fb-page-wrap">
+      <GameGrid games={data?.games ?? []} emptyMessage="Nothing saved yet. Tap the bookmark on a game." />
+    </div>
+  );
 }

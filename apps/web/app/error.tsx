@@ -3,8 +3,7 @@
 import { useEffect } from 'react';
 
 /**
- * Route error boundary. A crash must always leave a way out — the old behaviour
- * was a bare white "Internal Server Error" page with no chrome and no links.
+ * Route error boundary. A crash must always leave a way out.
  */
 export default function ErrorBoundary({
   error,
@@ -24,50 +23,24 @@ export default function ErrorBoundary({
         display: 'grid',
         placeItems: 'center',
         padding: 24,
-        background: 'radial-gradient(120% 80% at 50% 0%, #191436 0%, #0b0b10 60%)',
-        color: '#fff',
+        backgroundColor: 'var(--fb-bg)',
+        backgroundImage: 'radial-gradient(65% 50% at 50% 0%, rgba(255, 194, 0, 0.10) 0%, transparent 65%), var(--fb-grid)',
+        backgroundSize: '100% 100%, 32px 32px',
+        color: 'var(--fb-ink-pure)',
         textAlign: 'center',
       }}
     >
-      <div>
-        <div style={{ fontSize: 40, marginBottom: 8 }}>🛠️</div>
-        <h1 style={{ fontSize: 20, fontWeight: 800, margin: 0 }}>Something broke on our side</h1>
-        <p style={{ opacity: 0.65, fontSize: 14, marginTop: 8, lineHeight: '20px', maxWidth: 320 }}>
-          {/* A stack message like "Cannot read properties of undefined" means
-              nothing to a player and can leak internals; keep it in the log. */}
-          {'This screen hit an unexpected error. Reloading usually fixes it.'}
+      <div className="fb-auth-card" style={{ maxWidth: 420 }}>
+        <div style={{ fontSize: 38, marginBottom: 10 }}>🛠️</div>
+        <h1 style={{ fontSize: 21, fontWeight: 800, margin: 0, color: 'var(--fb-ink)' }}>Something broke on our side</h1>
+        <p style={{ color: 'var(--fb-muted)', fontSize: 14, marginTop: 8, lineHeight: '20px' }}>
+          This screen hit an unexpected error. Reloading usually fixes it.
         </p>
-        <div style={{ display: 'flex', gap: 10, justifyContent: 'center', marginTop: 20 }}>
-          <button
-            type="button"
-            onClick={reset}
-            style={{
-              minHeight: 48,
-              padding: '0 22px',
-              borderRadius: 24,
-              border: 'none',
-              background: 'linear-gradient(135deg,#7b5cff,#ff3b8d)',
-              color: '#fff',
-              fontWeight: 700,
-              fontSize: 15,
-              cursor: 'pointer',
-            }}
-          >
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'center', marginTop: 20 }}>
+          <button type="button" onClick={reset} className="fb-primary" style={{ padding: '0 22px', fontSize: 14 }}>
             Try again
           </button>
-          <a
-            href="/"
-            style={{
-              minHeight: 48,
-              display: 'inline-flex',
-              alignItems: 'center',
-              padding: '0 20px',
-              borderRadius: 24,
-              border: '1px solid rgba(255,255,255,0.18)',
-              color: '#fff',
-              textDecoration: 'none',
-            }}
-          >
+          <a href="/" className="fb-quiet-button" style={{ minHeight: 44, padding: '0 18px', fontSize: 14 }}>
             Back to the feed
           </a>
         </div>

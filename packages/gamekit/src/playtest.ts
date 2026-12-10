@@ -16,13 +16,14 @@
  *   5. nothing throws.
  */
 import { createServer, type Server } from 'node:http';
-import { chromium, type Browser, type Frame, type Page } from 'playwright';
+import { chromium, type Browser, type CDPSession, type Frame, type Page } from 'playwright';
 import { injectShim } from './inject';
 import { extractManifest } from './validate';
 import { assetContentType, injectRuntime, readAssetFile, readRuntimeFile, sendBytes } from './runtime-inject';
 import { SHIM_SOURCE } from '@playloop/sdk';
 
 const VIEWPORT = { width: 390, height: 844 } as const;
+export class PlaytestCaptureError extends Error {}
 
 export type PlaytestReport = {
   pass: boolean;
@@ -63,6 +64,7 @@ export type PlaytestReport = {
 
 export type PlaytestOptions = {
   browser?: Browser;
+  signal?: AbortSignal;
   /** Taps to send while waiting for the score to move. */
   taps?: number;
   /** Declared scoring mode from the manifest; `none` means score is not judged. */
@@ -223,16 +225,41 @@ async function frameOf(page: Page): Promise<Frame | null> {
 }
 
 export async function playtest(html: string, options: PlaytestOptions = {}): Promise<PlaytestReport> {
+  const signal = options.signal;
+  signal?.throwIfAborted();
   const started = Date.now();
   const taps = options.taps ?? 20;
   const viewport = options.viewport ?? VIEWPORT;
   const scoring = options.scoring ?? 'higher';
   const manifest = extractManifest(html);
   const { server, port } = await serve(html);
-  // Software GL: a 3D game must be testable on a machine with no GPU, otherwise
-    // the gate silently skips every Babylon artifact.
-    const browser = options.browser ?? (await chromium.launch({ args: ['--no-sandbox', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] }));
-  const page = await browser.newPage({ viewport });
+  let browser: Browser | undefined;
+  let page: Page | undefined;
+  let closing: Promise<void> | undefined;
+  const stop = () => {
+    if (!closing && page) closing = page.close().catch(() => undefined);
+  };
+  signal?.addEventListener('abort', stop, { once: true });
+  try {
+    signal?.throwIfAborted();
+    browser = options.browser ?? await chromium.launch({ timeout: 15_000, args: ['--no-sandbox', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+    signal?.throwIfAborted();
+    page = await browser.newPage({ viewport });
+    signal?.throwIfAborted();
+    return await playPage(page, port, { started, taps, viewport, manifest, scoring, signal });
+  } finally {
+    signal?.removeEventListener('abort', stop);
+    stop();
+    await closing;
+    if (!options.browser) await browser?.close().catch(() => undefined);
+    server.close();
+  }
+}
+
+async function playPage(page: Page, port: number, { started, taps, viewport, manifest, scoring, signal }: {
+  started: number; taps: number; viewport: NonNullable<PlaytestOptions['viewport']>;
+  manifest: ReturnType<typeof extractManifest>; scoring: PlaytestOptions['scoring']; signal?: AbortSignal;
+}): Promise<PlaytestReport> {
   const errors: string[] = [];
   const httpErrors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message.slice(0, 200)));
@@ -262,6 +289,7 @@ export async function playtest(html: string, options: PlaytestOptions = {}): Pro
   let finalScore: number | null = null;
   let events: string[] = [];
   let shimDebug: Record<string, unknown> | null = null;
+  let compositor: CDPSession | undefined;
 
   try {
     await page.goto(`http://127.0.0.1:${port}/harness`, { waitUntil: 'domcontentloaded' });
@@ -277,18 +305,38 @@ export async function playtest(html: string, options: PlaytestOptions = {}): Pro
     }
     if (!ready) defects.push('never reported ready within 12s');
 
-    // The iframe element, screenshotted at the compositor: works for WebGL
-    // canvases, where toDataURL() returns a blank image.
-    // A 3D frame can take longer than Playwright's 30 s default to capture when
-    // the box is loaded; a timeout here used to be reported as a game defect.
+    // The iframe fills the viewport. Capture the compositor directly, without
+    // locator stability checks or finishing/canceling the game's animations.
+    // Sample a 2D game's canvas directly. WebGL drawing buffers can be cleared
+    // after presentation, so WebGL and DOM games still use the compositor.
+    const readCanvas = () => frame.evaluate(() => {
+      const canvas = document.querySelector('canvas');
+      if (!canvas?.width || !canvas.height || !canvas.getContext('2d')) return null;
+      const sample = document.createElement('canvas');
+      sample.width = 160;
+      sample.height = 288;
+      sample.getContext('2d')!.drawImage(canvas, 0, 0, sample.width, sample.height);
+      return sample.toDataURL();
+    });
+    const firstCanvas = manifest?.runtime !== 'babylon' ? await readCanvas() : null;
+    if (!firstCanvas) compositor = await page.context().newCDPSession(page);
     const shot = async (): Promise<Buffer> => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        return await page.locator('#f').screenshot({ type: 'png', timeout: 20_000, animations: 'disabled' });
-      } catch {
-        // Frame capture can stall on a heavy WebGL scene; the page screenshot is
-        // smaller but tells us whether anything changed at all.
-        return page.screenshot({ type: 'png', timeout: 20_000, animations: 'disabled' }).catch(() => Buffer.alloc(0));
-      }
+        if (firstCanvas) {
+          const sample = await readCanvas();
+          if (sample) return Buffer.from(sample);
+        }
+        const session = compositor ??= await page.context().newCDPSession(page);
+        const { data } = await Promise.race([
+          session.send('Page.captureScreenshot', { format: 'png', fromSurface: true }),
+          new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Frame capture exceeded 8s')), 8_000); }),
+        ]);
+        return Buffer.from(data, 'base64');
+      } catch (err) {
+        signal?.throwIfAborted();
+        throw new PlaytestCaptureError('The browser could not capture a gameplay frame.', { cause: err });
+      } finally { clearTimeout(timer); }
     };
     let previous = await shot();
 
@@ -423,11 +471,11 @@ export async function playtest(html: string, options: PlaytestOptions = {}): Pro
       .evaluate('(window.__plDebug ? JSON.parse(JSON.stringify(window.__plDebug)) : null)')
       .catch(() => null)) as Record<string, unknown> | null;
   } catch (err) {
+    signal?.throwIfAborted();
+    if (err instanceof PlaytestCaptureError) throw err;
     defects.push(err instanceof Error ? err.message : String(err));
   } finally {
-    await page.close();
-    if (!options.browser) await browser.close();
-    server.close();
+    await compositor?.detach().catch(() => undefined);
   }
 
   return {

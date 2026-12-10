@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import * as schema from '@playloop/db';
 import { getDb } from '@/lib/db';
-import { enforceRateLimit, jsonError, jsonOk, parseValue, requireUser, wrap } from '@/lib/api-helpers';
+import { enforceRateLimit, jsonError, jsonOk, parseBody, parseValue, requireUser, wrap } from '@/lib/api-helpers';
 import { playOriginFor } from '@/lib/play-origin';
 import { ownedThread } from '@/lib/studio-threads';
 import { latestStudioJob, studioRecovery } from '@/lib/studio-checkpoints';
@@ -10,6 +10,7 @@ import { latestStudioJob, studioRecovery } from '@/lib/studio-checkpoints';
 export const dynamic = 'force-dynamic';
 
 const querySchema = z.object({ threadId: z.uuid().optional(), gameId: z.uuid().optional(), page: z.coerce.number().int().min(0).max(1000).default(0) });
+const renameSchema = z.object({ threadId: z.uuid(), title: z.string().trim().min(1).max(80) });
 
 /** Private chat history and the linked game, if it has not been deleted. */
 export const GET = wrap(async (req) => {
@@ -49,6 +50,7 @@ export const GET = wrap(async (req) => {
       id: schema.gameVersions.id,
       versionNo: schema.gameVersions.versionNo,
       sha: schema.gameVersions.artifactSha256,
+      manifest: schema.gameVersions.manifest,
       createdAt: schema.gameVersions.createdAt,
     })
     .from(schema.gameVersions)
@@ -66,7 +68,8 @@ export const GET = wrap(async (req) => {
     lastBuild: lastBuild ? studioRecovery(lastBuild) : null,
     messages: messages.slice(0, 100).reverse(),
     nextPage: messages.length > 100 ? page + 1 : null,
-    versions: versions.map((v) => ({ ...v, artifactUrl: `${playOrigin}/v/${v.sha}.html` })),
+    versions: versions.map(({ manifest, ...v }) => ({ ...v, artifactUrl: `${playOrigin}/v/${v.sha}.html`,
+      orientation: (manifest as { orientation?: unknown } | null)?.orientation })),
   });
 });
 
@@ -85,4 +88,17 @@ export const DELETE = wrap(async (req) => {
     return thread;
   });
   return deleted ? jsonOk({ id: deleted.id }) : jsonError('not_found', 'Chat not found', 404);
+});
+
+export const PATCH = wrap(async (req) => {
+  const userId = await requireUser(req);
+  const { threadId, title } = await parseBody(req, renameSchema);
+  enforceRateLimit(userId, 'studio-rename-chat', 60, 60_000, 'chat renames');
+  const db = getDb();
+  const [updated] = await db
+    .update(schema.studioThreads)
+    .set({ title })
+    .where(ownedThread(userId, threadId))
+    .returning({ id: schema.studioThreads.id, title: schema.studioThreads.title });
+  return updated ? jsonOk(updated) : jsonError('not_found', 'Chat not found', 404);
 });

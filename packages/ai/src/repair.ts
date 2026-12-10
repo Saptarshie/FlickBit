@@ -27,8 +27,8 @@ export function applyExactEdits(source: string, response: string): string {
   let value: { edits?: unknown } | null;
   try { value = JSON.parse(json); }
   catch { throw new LocalRepairError('Expected a local patch, not a replacement document'); }
-  if (!Array.isArray(value?.edits) || value.edits.length === 0 || value.edits.length > 12) {
-    throw new LocalRepairError('Local patch must contain 1–12 exact edits');
+  if (!Array.isArray(value?.edits) || value.edits.length === 0 || value.edits.length > 32) {
+    throw new LocalRepairError('Local patch must contain 1–32 exact edits');
   }
   const spans = value.edits.map((value: unknown) => {
     const entry = value as { before?: unknown; after?: unknown } | null;
@@ -43,7 +43,7 @@ export function applyExactEdits(source: string, response: string): string {
   }).sort((a, b) => b.start - a.start);
   const replaced = spans.reduce((size, span) => size + span.end - span.start, 0);
   const inserted = spans.reduce((size, span) => size + span.after.length, 0);
-  if (replaced > source.length / 3 || inserted > Math.max(1024, source.length / 3)) {
+  if (replaced > source.length / 2 || inserted > Math.max(2048, source.length / 2)) {
     throw new LocalRepairError('Local patch is too broad; keep the existing game and change smaller excerpts');
   }
   let result = source;
@@ -104,11 +104,11 @@ export async function repairCode(
     '- every section marker from the plan still exists' + NL +
     '- PlayLoop.ready() is called, and the first input starts the simulation' + NL +
     '- score/HUD stays inside PlayLoop.safeArea' + NL +
-    '- no fetch, XHR, localStorage, alert, window.open; only /a/ and /r/ references' + NL +
+    '- no fetch, XHR, localStorage, alert, window.open; NEVER add external https:// CDN <script> tags (PlayLoop injects /r/phaser4 or /r/babylon at serve time when pl-manifest pins runtime); only /a/ and /r/ references' + NL +
     '- the defects above are gone and nothing already fixed is back';
 
   const format = context.preferEdits
-    ? 'Return JSON with exact source excerpts: {"edits":[{"before":"unique excerpt from the file","after":"replacement"}]}. Use at most 12 small, unique, non-overlapping excerpts from the original. Never return a full document. Leave unrelated code byte-for-byte unchanged.'
+    ? 'Return JSON with exact source excerpts: {"edits":[{"before":"unique excerpt from the file","after":"replacement"}]}. Use at most 32 small, unique, non-overlapping excerpts from the original. Never return a full document. Leave unrelated code byte-for-byte unchanged.'
     : 'Return the complete corrected HTML document.';
   const prompt =
     'The following HTML5 game artifact failed validation with these errors:' + NL + '- ' + errorsText +

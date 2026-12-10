@@ -201,8 +201,8 @@ export class GameHost {
    * pointer message is replayed inside the game as a real pointer/touch event,
    * which keeps sandboxed games fully playable without same-origin access.
    *
-   * `x`/`y` MUST be guest CSS pixels: subtract the iframe's bounding rect on
-   * the host side (the frame is rendered 1:1, so no scale factor is needed).
+   * `x`/`y` MUST be guest CSS pixels: subtract the iframe's bounding rect and
+   * undo its visual scale on the host side before sending the input.
    */
   input(payload: InputPayload | InputKind, x?: number, y?: number): void {
     const message: InputPayload =

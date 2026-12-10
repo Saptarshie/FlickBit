@@ -25,6 +25,8 @@ ${preferredTemplateId ? `Preferred base archetype: ${preferredTemplateId}` : ''}
     const responseText = await provider.generateText(userPrompt, {
       systemPrompt: PLANNER_SYSTEM_PROMPT,
       temperature: 0.7,
+      effort: 'low',
+      stage: 'spec',
     });
 
     const cleaned = responseText.replace(/```json/g, '').replace(/```/g, '').trim();

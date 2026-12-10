@@ -11,11 +11,11 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { MAX_PROMPT_LENGTH } from '@/lib/generation-quota';
-import { checkBrief, isResumeIntent, providerForModel } from '@playloop/ai';
+import { checkBrief, isResumeIntent, providerForModel, resolveExistingThreadTurn } from '@playloop/ai';
 import { enforceRateLimit, requireUser, wrap } from '@/lib/api-helpers';
 import { getDb } from '@/lib/db';
 import { appendStudioTurn, recentCreatorTurns, resolveThread } from '@/lib/studio-threads';
-import { latestStudioJob, studioRecovery } from '@/lib/studio-checkpoints';
+import { decodeCheckpoint, latestStudioJob, studioRecovery } from '@/lib/studio-checkpoints';
 import { defaultModelId, resolveStudioModel, resolveThinking } from '@/lib/studio-models';
 
 export const runtime = 'nodejs';
@@ -55,7 +55,7 @@ const handleClarification = wrap(async (req) => {
   const effort = resolveThinking(typeof body.thinking === 'string' ? body.thinking : null);
   // The front desk is one short completion: the cheapest level is the right default here
   // unless the creator picked something else.
-  const signal = AbortSignal.any([req.signal, AbortSignal.timeout(20_000)]);
+  const signal = AbortSignal.any([req.signal, AbortSignal.timeout(60_000)]);
   const tuned = provider ? {
     generateText: (text: string, options: Parameters<typeof provider.generateText>[1] = {}) =>
       provider.generateText(text, { ...options, signal, ...(effort === 'default' ? {} : { effort }) }),
@@ -73,6 +73,22 @@ const handleClarification = wrap(async (req) => {
     return NextResponse.json({ error: { code: 'not_found', message: 'Chat not found.' } }, { status: 404 });
   }
   if (!tuned) return NextResponse.json({ ready: true, questions: [], threadId: thread.id });
+  const priorCheckpoint = lastJob?.status === 'succeeded' ? decodeCheckpoint(lastJob.studioCheckpoint) : undefined;
+  if (priorCheckpoint) {
+    const resolved = await resolveExistingThreadTurn(body.prompt, tuned, {
+      vfs: priorCheckpoint.vfs,
+      codePreview: priorCheckpoint.code,
+      history,
+    });
+    if (resolved.intent === 'question') {
+      await appendStudioTurn(db, userId, thread.id, {
+        role: 'assistant',
+        content: resolved.answer,
+        details: { directReply: true },
+      });
+      return NextResponse.json({ ready: false, questions: [], directReply: resolved.answer, threadId: thread.id });
+    }
+  }
   const check = await checkBrief(body.prompt, tuned, history);
   if (check.questions.length) {
     await appendStudioTurn(db, userId, thread.id, {

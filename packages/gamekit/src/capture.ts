@@ -121,13 +121,18 @@ function serve(html: string, playOrigin: string): Promise<{ server: Server; port
 
 export async function captureFrames(
   html: string,
-  options: { taps?: number; viewport?: { width: number; height: number } } = {},
+  options: { taps?: number; viewport?: { width: number; height: number }; signal?: AbortSignal } = {},
 ): Promise<CapturedFrames> {
+  options.signal?.throwIfAborted();
   const taps = options.taps ?? 10;
   const viewport = options.viewport ?? VIEWPORT;
   const playOrigin = (process.env.PLAY_ORIGIN ?? 'http://localhost:3001').replace(/\/$/, '');
   const { server, port } = await serve(html, playOrigin);
   const browser = await chromium.launch({ args: ['--no-sandbox', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+  const onAbort = () => {
+    void browser.close().catch(() => {});
+  };
+  options.signal?.addEventListener('abort', onAbort, { once: true });
   const page = await browser.newPage({ viewport });
   const notes: string[] = [];
 
@@ -180,12 +185,15 @@ export async function captureFrames(
       result.over = await shot();
     }
   } catch (err) {
+    options.signal?.throwIfAborted();
     notes.push(err instanceof Error ? err.message : String(err));
   } finally {
-    await page.close();
-    await browser.close();
+    options.signal?.removeEventListener('abort', onAbort);
+    await page.close().catch(() => {});
+    await browser.close().catch(() => {});
     server.close();
   }
 
+  options.signal?.throwIfAborted();
   return result;
 }

@@ -25,8 +25,10 @@ export type SmokeReport = {
 export interface SmokeOptions {
   /** Directory the two screenshots are written to (default: os.tmpdir()). */
   workDir?: string;
-  /** Budget for Playwright navigation/action timeouts (default: 30000). */
+  /** Budget for Playwright navigation/action timeouts (default: 60000). */
   timeoutMs?: number;
+  /** Abort signal to stop the run and close Chromium promptly. */
+  signal?: AbortSignal;
 }
 
 /** The page-side harness installs `window.__pl`; typed locally so this module
@@ -270,8 +272,9 @@ function closeServer(server: Server): Promise<void> {
  * fps >= 30.
  */
 export async function runSmokeTest(html: string, opts: SmokeOptions = {}): Promise<SmokeReport> {
+  opts.signal?.throwIfAborted();
   const workDir = opts.workDir ?? tmpdir();
-  const timeoutMs = opts.timeoutMs ?? 30_000;
+  const timeoutMs = opts.timeoutMs ?? 60_000;
   mkdirSync(workDir, { recursive: true });
 
   const gameHtml = injectShim(injectRuntime(html).html, SHIM_SOURCE);
@@ -330,6 +333,10 @@ export async function runSmokeTest(html: string, opts: SmokeOptions = {}): Promi
 
   try {
     const browser = await chromium.launch({ args: ['--no-sandbox', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+    const onAbort = () => {
+      void browser.close().catch(() => {});
+    };
+    opts.signal?.addEventListener('abort', onAbort, { once: true });
     try {
       const context = await browser.newContext({ viewport: { ...VIEWPORT } });
       const page = await context.newPage();
@@ -468,10 +475,12 @@ export async function runSmokeTest(html: string, opts: SmokeOptions = {}): Promi
           );
         }
       } catch (err) {
+        opts.signal?.throwIfAborted();
         // A broken probe must not block publishing; record it as a warning.
         console.warn('[smoke] replay probe failed:', err instanceof Error ? err.message : err);
       }
 
+      opts.signal?.throwIfAborted();
       const pass =
         readyWithin3s &&
         consoleErrors.length === 0 &&
@@ -494,7 +503,8 @@ export async function runSmokeTest(html: string, opts: SmokeOptions = {}): Promi
         screenshots: [shot1Path, shot2Path],
       };
     } finally {
-      await browser.close();
+      opts.signal?.removeEventListener('abort', onAbort);
+      await browser.close().catch(() => {});
     }
   } finally {
     await closeServer(server);

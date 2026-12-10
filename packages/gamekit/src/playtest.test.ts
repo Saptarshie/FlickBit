@@ -156,6 +156,13 @@ afterAll(async () => {
 });
 
 describe('playtest gate', () => {
+  it('aborts an ongoing test without returning a game defect or closing a shared browser', async () => {
+    const signal = AbortSignal.timeout(500);
+    await expect(playtest(PLAYABLE, { browser, taps: 20, signal })).rejects.toMatchObject({ name: 'TimeoutError' });
+    expect(browser.isConnected()).toBe(true);
+    expect(browser.contexts()).toHaveLength(0);
+  }, 10_000);
+
   it('passes a real game: taps move it, score climbs, restart works', async () => {
     const report = await playtest(PLAYABLE, { browser, taps: 8 });
     expect(report.defects).toEqual([]);

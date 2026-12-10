@@ -3,12 +3,12 @@ import { reviewVisual, visualDefects, type VisualReview } from './visual';
 import type { AiProvider } from './types';
 
 /** A provider that answers with canned JSON — no network, no model. */
-function fakeProvider(answer: string): AiProvider & { calls: Array<{ images?: string[] }> } {
-  const calls: Array<{ images?: string[] }> = [];
+function fakeProvider(answer: string): AiProvider & { calls: Array<{ prompt: string; images?: string[] }> } {
+  const calls: Array<{ prompt: string; images?: string[] }> = [];
   return {
     calls,
-    async generateText(_prompt: string, opts?: { images?: string[] }) {
-      calls.push({ images: opts?.images });
+    async generateText(prompt: string, opts?: { images?: string[] }) {
+      calls.push({ prompt, images: opts?.images });
       return answer;
     },
     async generateJson<T>() {
@@ -17,7 +17,7 @@ function fakeProvider(answer: string): AiProvider & { calls: Array<{ images?: st
     async embed() {
       return [];
     },
-  } as unknown as AiProvider & { calls: Array<{ images?: string[] }> };
+  } as unknown as AiProvider & { calls: Array<{ prompt: string; images?: string[] }> };
 }
 
 const SPEC = {
@@ -52,8 +52,9 @@ describe('visual review', () => {
       }),
     );
 
-    const review = await reviewVisual({ shots: SHOTS, spec: SPEC, description: 'drive', provider });
+    const review = await reviewVisual({ shots: SHOTS, spec: SPEC, description: 'drive', creatorBrief: 'Neon desert highway with glowing car headlights', provider });
     expect(provider.calls[0]?.images).toHaveLength(2);
+    expect(provider.calls[0]?.prompt).toContain('glowing car headlights');
     expect(review).toMatchObject({ score: 7, verdict: 'ship' });
     expect(review?.issues).toHaveLength(2);
   });

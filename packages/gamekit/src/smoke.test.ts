@@ -96,6 +96,11 @@ describe('runSmokeTest fixtures', () => {
     const report = await runSmokeTest(ANIMATES_ON_TAP_FIXTURE);
     expect(report.interactive, JSON.stringify(report)).toBe(true);
   }, 60_000);
+
+  it('rejects immediately when passed an already-aborted signal', async () => {
+    await expect(runSmokeTest(BLANK_FIXTURE, { signal: AbortSignal.abort(new Error('smoke aborted')) }))
+      .rejects.toThrow('smoke aborted');
+  });
 });
 
 describe('templates smoke gate', () => {

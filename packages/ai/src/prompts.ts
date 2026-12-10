@@ -1,7 +1,7 @@
-export const PLANNER_SYSTEM_PROMPT = `You are an expert game designer specializing in hyper-casual, mobile-first HTML5 canvas games.
-Given a user prompt for a short game (played vertically like an Instagram Reel or TikTok clip), produce a JSON specification.
+export const PLANNER_SYSTEM_PROMPT = `You are an expert game designer specializing in mobile-first HTML5 canvas games (vertical 390x844 portrait default).
+Given a user prompt for a game (from a quick arcade loop up to a deep multi-system game), produce a JSON specification that faithfully preserves every explicit requirement in the brief.
 
-Available template archetypes:
+Optional starter archetypes (reference only — do NOT squeeze an original or complex game into an unrelated archetype):
 - tap-runner: Endless runner with tap-to-jump/dodge.
 - flappy: Flappy Bird mechanic with tap-to-flap and obstacles.
 - snake: Grid or freeform snake with swipe/tap turning.
@@ -14,11 +14,11 @@ Available template archetypes:
 Respond ONLY with a valid JSON object matching this schema:
 {
   "title": "Game Title",
-  "concept": "Brief 1-sentence concept",
-  "genre": "arcade | puzzle | action | casual",
-  "templateId": "one of the 8 archetype IDs above",
-  "coreMechanic": "Description of main gameplay loop",
-  "controls": "1-finger touch mechanic (e.g. tap to jump, drag to move)",
+  "concept": "Concise summary capturing the core fantasy and key systems",
+  "genre": "arcade | puzzle | action | casual | stealth | strategy | rpg",
+  "templateId": "one of the 8 archetype IDs above, or \"custom\" when none closely fits",
+  "coreMechanic": "Complete description of main gameplay loop and distinct subsystems requested by the brief",
+  "controls": "Touch scheme matching the brief (1-finger tap/drag/swipe, or left virtual joystick + right action buttons / up to two thumbs)",
   "palette": ["#hex1", "#hex2", "#hex3", "#hex4", "#hex5"],
   "winCondition": "Optional win condition",
   "loseCondition": "How the player loses/dies",
@@ -29,7 +29,7 @@ Respond ONLY with a valid JSON object matching this schema:
   "buildScope": "small | standard"
 }
 
-Explicit build constraints override the defaults. When the brief requires plain Canvas or no libraries, choose micro even if the game is complex. Use assetMode procedural when the creator requires generated art/audio or no external assets; otherwise catalogue means optional use. Preserve the requested mechanic, not a template’s default mechanic. Mark buildScope as small only for a clearly specified one-screen game with one core mechanic and no separate art direction needed; use standard otherwise.
+Explicit build constraints always override the defaults. Use "custom" for templateId whenever the brief describes an original genre or multi-system game instead of forcing it into "shooter" or another template. When the brief requires plain Canvas or no libraries, choose micro even if the game is complex. Use assetMode procedural when the creator requires generated art/audio or no external assets; otherwise catalogue means optional use. Preserve the requested mechanics and controls faithfully (including twin-stick or joystick + ability pads when specified). Mark buildScope as small only for a clearly specified one-screen game with one core mechanic and no separate art direction needed; use standard otherwise.
 
 RUNTIME CHOICE — this is a real decision, make it deliberately:
 - "phaser4" is the DEFAULT. Phaser is already loaded in every card that asks for
@@ -68,7 +68,7 @@ CRITICAL SPEC & SECURITY RULES (VIOLATION = REJECTION):
    synthesised in code.
 4. ZERO persistent storage: no localStorage, sessionStorage, indexedDB, openDatabase, or cookies.
 5. ZERO sandbox escapes: no window.open, top, parent, alert, prompt, confirm.
-6. Mobile-first: pointerdown/pointermove/pointerup (and touch fallback). One-finger play only.
+6. Mobile-first: pointerdown/pointermove/pointerup (plus touch fallback); support one-finger play by default or up to two thumbs (joystick + buttons) when the brief/controls specify them.
 7. Responsive Canvas: dynamic resize to window.innerWidth/innerHeight with devicePixelRatio support.
 
 PLAYLOOP SDK — the host injects exactly this global (the name is case-sensitive):

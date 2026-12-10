@@ -83,7 +83,7 @@ const config: NextConfig = {
   distDir: process.env.NEXT_DIST_DIR ?? (process.env.NODE_ENV === 'development' ? '.next-dev' : '.next'),
   transpilePackages: ['@playloop/sdk', '@playloop/gamekit', '@playloop/db', '@playloop/recsys', '@playloop/ai'],
   // Keep Node-only DB/native-ish deps out of the server bundle.
-  serverExternalPackages: ['postgres', 'nodemailer', 'playwright', 'playwright-core'],
+  serverExternalPackages: ['postgres', 'nodemailer', 'playwright', 'playwright-core', 'typescript', 'esbuild'],
   poweredByHeader: false,
   async headers() {
     return [{ source: '/:path*', headers: securityHeaders }];

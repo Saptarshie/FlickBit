@@ -48,9 +48,10 @@ export function useMe() {
 type NavProps = {
   /** Transparent over the feed; opaque on content pages. */
   transparent?: boolean;
+  desktopOnly?: boolean;
 };
 
-export function BottomNav({ transparent = false }: NavProps) {
+export function BottomNav({ transparent = false, desktopOnly = false }: NavProps) {
   const pathname = usePathname();
   const { data } = useMe();
   const handle = data?.viewer?.handle;
@@ -62,20 +63,7 @@ export function BottomNav({ transparent = false }: NavProps) {
       href={href}
       aria-label={label}
       aria-current={active ? 'page' : undefined}
-      style={{
-        flex: 1,
-        height: NAV_HEIGHT,
-        minHeight: 44,
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        justifyContent: 'center',
-        gap: 2,
-        color: active ? '#fff' : 'rgba(255,255,255,0.62)',
-        textDecoration: 'none',
-        position: 'relative',
-        WebkitTapHighlightColor: 'transparent',
-      }}
+      className="fb-nav-link"
     >
       <span style={{ position: 'relative', display: 'flex' }}>
         {icon(d, active)}
@@ -101,53 +89,22 @@ export function BottomNav({ transparent = false }: NavProps) {
           </span>
         ) : null}
       </span>
-      <span style={{ fontSize: 10, lineHeight: '12px' }}>{label}</span>
+      <span className="fb-nav-label">{label}</span>
     </Link>
   );
 
   return (
-    <nav
-      style={{
-        position: 'fixed',
-        left: 0,
-        right: 0,
-        bottom: 0,
-        height: `calc(${NAV_HEIGHT}px + env(safe-area-inset-bottom, 0px))`,
-        paddingBottom: 'env(safe-area-inset-bottom, 0px)',
-        display: 'flex',
-        alignItems: 'stretch',
-        background: transparent ? 'linear-gradient(to top, rgba(0,0,0,0.72), rgba(0,0,0,0))' : '#0d0d13',
-        borderTop: transparent ? 'none' : '1px solid rgba(255,255,255,0.08)',
-        zIndex: 40,
-      }}
-    >
+    <nav className="fb-nav" data-feed={transparent} data-desktop-only={desktopOnly} aria-label="Main navigation">
+      <Link href="/" className="fb-nav-brand" aria-label="FlickBit home"><span aria-hidden="true">F</span> FlickBit</Link>
       {item('/', 'Home', ICONS.home, pathname === '/')}
       {item('/explore', 'Explore', ICONS.search, pathname.startsWith('/explore'))}
       <Link
         href="/studio"
         aria-label="Create a game"
-        style={{
-          flex: 1,
-          height: NAV_HEIGHT,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          textDecoration: 'none',
-        }}
+        aria-current={pathname === '/studio' ? 'page' : undefined}
+        className="fb-nav-link fb-nav-create"
       >
-        <span
-          style={{
-            width: 44,
-            height: 34,
-            borderRadius: 10,
-            background: 'linear-gradient(135deg,#7b5cff,#ff3b8d)',
-            color: '#fff',
-            display: 'grid',
-            placeItems: 'center',
-          }}
-        >
-          {icon(ICONS.plus)}
-        </span>
+        {icon(ICONS.plus)}<span className="fb-nav-label">Create</span>
       </Link>
       {item('/saved', 'Saved', ICONS.bookmark, pathname.startsWith('/saved'))}
       {item('/notifications', 'Activity', ICONS.bell, pathname.startsWith('/notifications'), unread)}
@@ -161,13 +118,12 @@ export function BottomNav({ transparent = false }: NavProps) {
   );
 }
 
-export function TopBar({ title = 'PlayLoop', right }: { title?: string; right?: ReactNode }) {
+export function TopBar({ title = 'FlickBit', right }: { title?: string; right?: ReactNode }) {
   return (
-    <header
+    <header className="fb-top-bar"
       style={{
         position: 'fixed',
         top: 0,
-        left: 0,
         right: 0,
         height: `calc(${BAR_HEIGHT}px + env(safe-area-inset-top, 0px))`,
         paddingTop: 'env(safe-area-inset-top, 0px)',
@@ -177,12 +133,12 @@ export function TopBar({ title = 'PlayLoop', right }: { title?: string; right?: 
         paddingLeft: 14,
         paddingRight: 14,
         zIndex: 40,
-        background: '#0b0b10',
-        borderBottom: '1px solid rgba(255,255,255,0.06)',
+        background: 'var(--fb-surface)',
+        borderBottom: '1px solid var(--fb-line)',
         boxSizing: 'border-box',
       }}
     >
-      <Link href="/" style={{ color: '#fff', textDecoration: 'none', fontWeight: 800, fontSize: 18, letterSpacing: -0.3 }}>
+      <Link href="/" style={{ color: 'var(--fb-ink-pure)', textDecoration: 'none', fontWeight: 800, fontSize: 18, letterSpacing: -0.3 }}>
         {title}
       </Link>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>{right}</div>
@@ -194,14 +150,14 @@ export function TopBar({ title = 'PlayLoop', right }: { title?: string; right?: 
 export function Screen({ children, title, right }: { children: ReactNode; title?: string; right?: ReactNode }) {
   const outer: CSSProperties = {
     minHeight: '100dvh',
-    background: '#0b0b10',
-    color: '#fff',
+    background: 'var(--fb-bg)',
+    color: 'var(--fb-ink-pure)',
     paddingTop: `calc(${BAR_HEIGHT}px + env(safe-area-inset-top, 0px) + 12px)`,
     paddingBottom: `calc(${NAV_HEIGHT}px + env(safe-area-inset-bottom, 0px) + 16px)`,
     boxSizing: 'border-box',
   };
   return (
-    <div style={outer}>
+    <div className="fb-content-shell" style={outer}>
       <TopBar title={title} right={right} />
       {children}
       <BottomNav />

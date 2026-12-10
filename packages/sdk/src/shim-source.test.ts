@@ -276,4 +276,116 @@ describe('SHIM_SOURCE execution smoke', () => {
       }, 60);
     });
   });
+
+  it('forwards multitouch with pageX/pageY and distinct non-1 pointerIds', () => {
+    const { fakeWin, listeners } = makeFakeWindow();
+    const dispatched: Array<{ type: string; ev: Record<string, unknown> }> = [];
+    const canvas = {
+      dispatchEvent: (ev: { type: string } & Record<string, unknown>) => {
+        dispatched.push({ type: ev.type, ev });
+        return true;
+      },
+    };
+    class FakeTouch {
+      constructor(public init: Record<string, unknown>) {
+        Object.assign(this, init);
+      }
+    }
+    class FakeTouchEvent {
+      constructor(public type: string, public init: Record<string, unknown>) {
+        Object.assign(this, init);
+      }
+    }
+    class FakePointerEvent {
+      constructor(public type: string, public init: Record<string, unknown>) {
+        Object.assign(this, init);
+      }
+    }
+    fakeWin['Touch'] = FakeTouch;
+    fakeWin['TouchEvent'] = FakeTouchEvent;
+    fakeWin['PointerEvent'] = FakePointerEvent;
+    fakeWin['scrollX'] = 0;
+    fakeWin['scrollY'] = 0;
+    const doc = {
+      ...makeFakeDocument(),
+      elementFromPoint: () => canvas,
+      body: canvas,
+    };
+    fakeWin['document'] = doc;
+    (globalThis as Record<string, unknown>).window = fakeWin;
+    (globalThis as Record<string, unknown>).document = doc;
+
+    new Function(SHIM_SOURCE)();
+
+    const sendInput = (payload: Record<string, unknown>) => {
+      for (const fn of listeners['message'] ?? []) {
+        fn({ source: fakeWin['parent'], origin: 'http://host.test', data: { v: 1, src: 'playloop', type: 'input', payload } });
+      }
+    };
+
+    sendInput({ kind: 'down', x: 80, y: 700, pointerId: 17, pointerType: 'touch' });
+    sendInput({ kind: 'down', x: 310, y: 720, pointerId: 18, pointerType: 'touch' });
+    sendInput({ kind: 'move', x: 110, y: 680, pointerId: 17, pointerType: 'touch' });
+    sendInput({ kind: 'up', x: 110, y: 680, pointerId: 17, pointerType: 'touch' });
+
+    const touchEvents = dispatched.filter((d) => d.type.startsWith('touch'));
+    const pointerEvents = dispatched.filter((d) => d.type.startsWith('pointer'));
+
+    expect(touchEvents.map((d) => d.type)).toEqual(['touchstart', 'touchstart', 'touchmove', 'touchend']);
+    expect((touchEvents[0]!.ev['changedTouches'] as Array<Record<string, unknown>>)[0]).toMatchObject({
+      identifier: 17,
+      clientX: 80,
+      clientY: 700,
+      pageX: 80,
+      pageY: 700,
+    });
+    // Both fingers must be present in touches on the second touchstart and move.
+    expect((touchEvents[1]!.ev['touches'] as Array<Record<string, unknown>>).map((t) => t['identifier']).sort()).toEqual([17, 18]);
+    expect((touchEvents[2]!.ev['touches'] as Array<Record<string, unknown>>).map((t) => ({ id: t['identifier'], pageX: t['pageX'], pageY: t['pageY'] }))).toEqual([
+      { id: 18, pageX: 310, pageY: 720 },
+      { id: 17, pageX: 110, pageY: 680 },
+    ]);
+    // Lifting finger 17 leaves finger 18 down.
+    expect((touchEvents[3]!.ev['touches'] as Array<Record<string, unknown>>).map((t) => t['identifier'])).toEqual([18]);
+    // First touch is marked primary even when pointerId !== 1; second is not.
+    expect(pointerEvents[0]!.ev['isPrimary']).toBe(true);
+    expect(pointerEvents[1]!.ev['isPrimary']).toBe(false);
+  });
+
+  it('dispatches MouseEvent alongside PointerEvent for mouse input without TouchEvent', () => {
+    const { fakeWin, listeners } = makeFakeWindow();
+    const dispatched: string[] = [];
+    const canvas = {
+      dispatchEvent: (ev: { type: string }) => {
+        dispatched.push(ev.type);
+        return true;
+      },
+    };
+    fakeWin['Touch'] = class {};
+    fakeWin['TouchEvent'] = class {};
+    fakeWin['PointerEvent'] = class { constructor(public type: string, init: Record<string, unknown>) { Object.assign(this, init); } };
+    fakeWin['MouseEvent'] = class { constructor(public type: string, init: Record<string, unknown>) { Object.assign(this, init); } };
+    const doc = {
+      ...makeFakeDocument(),
+      elementFromPoint: () => canvas,
+      body: canvas,
+    };
+    fakeWin['document'] = doc;
+    (globalThis as Record<string, unknown>).window = fakeWin;
+    (globalThis as Record<string, unknown>).document = doc;
+
+    new Function(SHIM_SOURCE)();
+
+    const sendInput = (payload: Record<string, unknown>) => {
+      for (const fn of listeners['message'] ?? []) {
+        fn({ source: fakeWin['parent'], origin: 'http://host.test', data: { v: 1, src: 'playloop', type: 'input', payload } });
+      }
+    };
+
+    sendInput({ kind: 'down', x: 200, y: 400, pointerId: 1, pointerType: 'mouse' });
+    sendInput({ kind: 'move', x: 220, y: 410, pointerId: 1, pointerType: 'mouse' });
+    sendInput({ kind: 'up', x: 220, y: 410, pointerId: 1, pointerType: 'mouse' });
+
+    expect(dispatched).toEqual(['pointerdown', 'mousedown', 'pointermove', 'mousemove', 'pointerup', 'mouseup']);
+  });
 });

@@ -73,13 +73,14 @@ export async function POST(req: Request) {
 
   try {
     const db = getDb();
+    const manifest = extractManifest(html);
     const result = await publishArtifact(db, {
       creatorId: viewer.userId,
       sha256: sha,
       bytes: pending.bytes,
       metadata: pending.metadata,
       spec: pending.spec,
-      manifest: extractManifest(html) ?? {},
+      manifest: manifest ?? {},
       gameId: pending.gameId ?? null,
       threadId: pending.threadId ?? null,
       delivery: pending.jobId && pending.threadId ? { jobId: pending.jobId,
@@ -95,6 +96,7 @@ export async function POST(req: Request) {
         versionId: result.versionId,
         versionNo: result.versionNo,
         artifactUrl: `${playOrigin}/v/${sha}.html`,
+        orientation: manifest?.orientation,
       },
     });
   } catch (err) {

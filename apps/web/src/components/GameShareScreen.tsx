@@ -7,13 +7,16 @@ import Link from 'next/link';
 import { useMutation } from '@tanstack/react-query';
 import CommentsSheet from './CommentsSheet';
 import { BottomNav } from './AppNav';
+import { FocusBall } from './FocusBall';
 import { api } from '../lib/client-api';
+import { useFittedViewport } from './useFittedViewport';
 
 type ShareGame = {
   id: string;
   title: string;
   description: string;
   tags: string[];
+  orientation: string;
   counts: { likes: number; saves: number; comments: number; plays: number; remixes: number };
   creator: { id: string; handle: string; displayName: string | null };
   artifactUrl: string | null;
@@ -23,13 +26,23 @@ type ShareGame = {
 };
 
 /**
- * Share / detail page shell: a 9:16 playable frame with a tap-to-play overlay
+ * Share / detail page shell: a fitted playable frame with a tap-to-play overlay
  * (audio needs a gesture), creator + provenance block, and remix CTA.
  * The iframe keeps the same sandbox as the feed: allow-scripts only.
  */
 export function GameShareScreen({ game }: { game: ShareGame }) {
+  const frameRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [started, setStarted] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const fitted = useFittedViewport(frameRef, game.orientation, Boolean(game.artifactUrl));
+
+  useEffect(() => {
+    if (!focused) return;
+    const exitFocus = (event: KeyboardEvent) => { if (event.key === 'Escape') setFocused(false); };
+    window.addEventListener('keydown', exitFocus);
+    return () => window.removeEventListener('keydown', exitFocus);
+  }, [focused]);
 
   // A shared link is where most first-time visitors land, so it needs the same
   // actions as the feed card — it used to offer only Remix and Report.
@@ -151,20 +164,10 @@ export function GameShareScreen({ game }: { game: ShareGame }) {
   };
 
   return (
-    <main
-      style={{
-        minHeight: '100dvh',
-        background: '#0b0b10',
-        color: '#fff',
-        maxWidth: 480,
-        margin: '0 auto',
-        display: 'flex',
-        flexDirection: 'column',
-        paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 16px)',
-      }}
-    >
-      {/* 9:16 game frame */}
-      <div style={{ position: 'relative', width: '100%', aspectRatio: '9 / 16', maxHeight: '80dvh', background: '#000', overflow: 'hidden' }}>
+    <main className="fb-share" data-focus={focused} data-orientation={game.orientation}>
+      {game.artifactUrl ? <FocusBall focused={focused} onToggle={() => setFocused((value) => !value)} /> : null}
+      <div className="fb-share-well">
+      <div ref={frameRef} className="fb-share-frame">
         {game.artifactUrl ? (
           <iframe
             key={frameKey}
@@ -175,10 +178,7 @@ export function GameShareScreen({ game }: { game: ShareGame }) {
             allow="autoplay; fullscreen; gamepad; accelerometer; gyroscope"
             referrerPolicy="no-referrer"
             style={{
-              position: 'absolute',
-              inset: 0,
-              width: '100%',
-              height: '100%',
+              ...fitted.style,
               border: 'none',
               // Before play the page must scroll (a shared link was unscrollable
               // because the iframe swallowed every drag); after the tap the game
@@ -200,41 +200,34 @@ export function GameShareScreen({ game }: { game: ShareGame }) {
               gap: 12,
               padding: 24,
               textAlign: 'center',
-              background: 'rgba(11,11,16,0.92)',
-              color: '#f5f5f5',
+              background: 'rgba(16, 18, 15, 0.94)',
+              color: 'var(--fb-ink-pure)',
             }}
           >
             <p style={{ fontSize: 15, fontWeight: 600, margin: 0 }}>This game would not load</p>
-            <p style={{ fontSize: 13, color: '#a3a3a3', margin: 0, lineHeight: 1.5 }}>{loadIssue}</p>
-            <div style={{ display: 'flex', gap: 8 }}>
+            <p style={{ fontSize: 13, color: 'var(--fb-muted)', margin: 0, lineHeight: 1.5 }}>{loadIssue}</p>
+            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 8 }}>
               <button
                 type="button"
                 onClick={retry}
+                className="fb-primary"
                 style={{
                   minHeight: 48,
                   padding: '0 18px',
-                  borderRadius: 12,
-                  border: 'none',
-                  background: '#10b981',
-                  color: '#04110c',
+                  borderRadius: 10,
                   fontSize: 14,
-                  fontWeight: 700,
                 }}
               >
                 Try again
               </button>
               <a
                 href="/"
+                className="fb-quiet-button"
                 style={{
                   minHeight: 48,
-                  display: 'inline-flex',
-                  alignItems: 'center',
                   padding: '0 18px',
-                  borderRadius: 12,
-                  background: '#262626',
-                  color: '#f5f5f5',
+                  borderRadius: 10,
                   fontSize: 14,
-                  textDecoration: 'none',
                 }}
               >
                 More games
@@ -252,7 +245,7 @@ export function GameShareScreen({ game }: { game: ShareGame }) {
               position: 'absolute',
               inset: 0,
               border: 'none',
-              background: 'linear-gradient(160deg, rgba(23,32,58,0.92) 0%, rgba(11,11,16,0.88) 70%)',
+              background: 'rgba(17,18,16,0.86)',
               color: '#fff',
               display: 'flex',
               flexDirection: 'column',
@@ -262,7 +255,7 @@ export function GameShareScreen({ game }: { game: ShareGame }) {
               cursor: 'pointer',
             }}
           >
-            <div style={{ width: 72, height: 72, borderRadius: 36, background: 'rgba(255,255,255,0.2)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 28 }}>
+            <div style={{ width: 72, height: 72, borderRadius: 14, background: 'var(--fb-accent)', color: 'var(--fb-dark)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 28 }}>
               ▶
             </div>
             <div style={{ fontSize: 18, fontWeight: 700 }}>{game.title}</div>
@@ -271,8 +264,10 @@ export function GameShareScreen({ game }: { game: ShareGame }) {
         ) : null}
       </div>
 
+      </div>
+      {!focused ? <div className="fb-share-details">
       {/* Actions: the same social surface as a feed card. */}
-      <div style={{ display: 'flex', gap: 8, padding: '12px 16px 0' }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, padding: '12px 16px 0' }}>
         {[
           {
             key: 'like',
@@ -314,7 +309,7 @@ export function GameShareScreen({ game }: { game: ShareGame }) {
               padding: '0 14px',
               borderRadius: 24,
               border: '1px solid rgba(255,255,255,0.14)',
-              background: action.active ? 'rgba(255,59,141,0.18)' : 'rgba(255,255,255,0.06)',
+              background: action.active ? '#d8f65a24' : 'var(--fb-raised)',
               color: '#fff',
               fontSize: 15,
               cursor: 'pointer',
@@ -347,7 +342,7 @@ export function GameShareScreen({ game }: { game: ShareGame }) {
       </div>
 
       {notice ? (
-        <div role="status" style={{ padding: '8px 16px 0', fontSize: 12, color: '#ffb3c9' }}>
+        <div role="status" style={{ padding: '8px 16px 0', fontSize: 12, color: 'var(--fb-pink)' }}>
           {notice}
         </div>
       ) : null}
@@ -381,7 +376,7 @@ export function GameShareScreen({ game }: { game: ShareGame }) {
       </section>
 
       {/* Creator + actions */}
-      <section style={{ padding: '8px 16px', display: 'flex', alignItems: 'center', gap: 12 }}>
+      <section style={{ padding: '8px 16px', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12 }}>
         <a
           href={`/u/${game.creator.handle}`}
           style={{
@@ -399,7 +394,7 @@ export function GameShareScreen({ game }: { game: ShareGame }) {
               width: 44,
               height: 44,
               borderRadius: 22,
-              background: 'linear-gradient(140deg, #6366f1, #ec4899)',
+              background: 'var(--fb-raised)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -426,16 +421,16 @@ export function GameShareScreen({ game }: { game: ShareGame }) {
             justifyContent: 'center',
             minHeight: 48,
             padding: '0 20px',
-            borderRadius: 24,
-            background: 'linear-gradient(90deg, #6366f1, #ec4899)',
-            color: '#fff',
+            borderRadius: 8,
+            background: 'var(--fb-accent)',
+            color: 'var(--fb-dark)',
             fontSize: 15,
             fontWeight: 700,
             textDecoration: 'none',
             flexShrink: 0,
           }}
         >
-          🔁 Remix
+          Remix
         </Link>
       </section>
 
@@ -455,22 +450,23 @@ export function GameShareScreen({ game }: { game: ShareGame }) {
             textDecoration: 'none',
           }}
         >
-          More games on PlayLoop →
+          Back to the arcade →
         </Link>
       </div>
 
       <div style={{ padding: '4px 16px 24px' }}>
         <ReportGame gameId={game.id} />
       </div>
+      </div> : null}
 
       <CommentsSheet
         gameId={game.id}
-        open={commentsOpen}
+        open={!focused && commentsOpen}
         onClose={() => setCommentsOpen(false)}
         onCountChange={(count) => setCommentCount(count)}
       />
 
-      <BottomNav />
+      {!focused ? <BottomNav /> : null}
     </main>
   );
 }
@@ -516,7 +512,7 @@ function ReportGame({ gameId }: { gameId: string }) {
         ⚑ Report this game
       </button>
       {open ? (
-        <div style={{ marginTop: 10, display: 'flex', gap: 8 }}>
+        <div style={{ marginTop: 10, display: 'flex', flexWrap: 'wrap', gap: 8 }}>
           <input
             value={reason}
             onChange={(e) => setReason(e.target.value)}
@@ -525,10 +521,10 @@ function ReportGame({ gameId }: { gameId: string }) {
             style={{
               flex: 1,
               minHeight: 42,
-              borderRadius: 21,
-              border: '1px solid rgba(255,255,255,0.16)',
-              background: 'rgba(255,255,255,0.06)',
-              color: '#fff',
+              borderRadius: 10,
+              border: '1px solid var(--fb-line)',
+              background: 'var(--fb-bg)',
+              color: 'var(--fb-ink-pure)',
               fontSize: 14,
               padding: '0 14px',
               outline: 'none',
@@ -538,16 +534,12 @@ function ReportGame({ gameId }: { gameId: string }) {
             type="button"
             onClick={submit}
             disabled={state === 'sending' || !reason.trim()}
+            className="fb-primary"
             style={{
               minHeight: 42,
               padding: '0 16px',
-              borderRadius: 21,
-              border: 'none',
-              background: reason.trim() ? '#fff' : 'rgba(255,255,255,0.15)',
-              color: reason.trim() ? '#0b0b10' : '#fff',
+              borderRadius: 10,
               fontSize: 14,
-              fontWeight: 700,
-              cursor: reason.trim() ? 'pointer' : 'default',
             }}
           >
             {state === 'sending' ? '…' : 'Send'}
@@ -555,14 +547,14 @@ function ReportGame({ gameId }: { gameId: string }) {
         </div>
       ) : null}
       {state === 'auth' ? (
-        <div style={{ fontSize: 12, color: '#ff8fa3', marginTop: 6 }}>
-          <a href="/login?next=/" style={{ color: '#8ab4ff' }}>
+        <div style={{ fontSize: 12, color: 'var(--fb-danger)', marginTop: 6 }}>
+          <a href="/login?next=/" style={{ color: 'var(--fb-accent)' }}>
             Sign in
           </a>{' '}
           to report a game.
         </div>
       ) : null}
-      {state === 'error' ? <div style={{ fontSize: 12, color: '#ff8fa3', marginTop: 6 }}>Could not send the report — try again.</div> : null}
+      {state === 'error' ? <div style={{ fontSize: 12, color: 'var(--fb-danger)', marginTop: 6 }}>Could not send the report — try again.</div> : null}
     </div>
   );
 }

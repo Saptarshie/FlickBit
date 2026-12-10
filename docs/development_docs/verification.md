@@ -282,3 +282,21 @@ It asserts, through the real feed card:
 That last assertion is the one that would have caught the Neon Hero report: the host used a
 single gesture slot, so the joystick was re-tagged as the fire finger and went dead when it
 was lifted.
+
+## Responsive shell, focus and Studio preview: `pnpm verify:ui`
+
+Point the probe at an isolated web build with a seeded feed and the local play worker:
+
+    UI_VERIFY_ORIGIN=http://127.0.0.1:3121 pnpm verify:ui
+
+Optionally set `UI_VERIFY_SCREENSHOTS` to collect screenshots. For the old Studio layout,
+`UI_VERIFY_READ_ONLY=1 UI_VERIFY_ORIGIN=http://127.0.0.1:3000` runs only the layout regression;
+the unfixed 1920×941 layout fails at 150px of visible iframe height. The fixed portrait
+preview on that viewport is approximately 384×832px.
+
+The suite checks desktop and landscape rails, portrait bottom navigation, scaled guest
+pointer coordinates, Focus hide/restore with no iframe reload, rotation, and click targets
+at both edges of portrait and landscape Studio previews. Studio traffic is fixture-backed;
+no model call or publication is made. The feed uses real artifacts; the test alone adds
+its isolated origin to `frame-ancestors` in browser interception so it can use the unchanged
+local worker. This does not change production CSP.

@@ -98,4 +98,21 @@ describe('reviewGame (QA stage)', () => {
     expect(report.verdict).toBe('ship');
     expect(report.summary).toContain('review unavailable');
   });
+
+  it('tells the reviewer that shared engines like babylon are injected at serve time', async () => {
+    let seenPrompt = '';
+    const report = await reviewGame({
+      code: '<html></html>',
+      spec: { ...spec, runtime: 'babylon' },
+      provider: {
+        async generateText(prompt) {
+          seenPrompt = prompt;
+          return JSON.stringify({ verdict: 'ship', summary: 'ok', issues: [] });
+        },
+      },
+    });
+    expect(seenPrompt).toContain('SHARED PLATFORM ENGINE (babylon@');
+    expect(seenPrompt).toContain('NEVER suggest adding a CDN URL');
+    expect(report.verdict).toBe('ship');
+  });
 });

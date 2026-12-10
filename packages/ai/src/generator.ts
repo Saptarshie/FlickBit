@@ -253,8 +253,8 @@ export async function generateCode(
     runtimeBlock(spec.runtime),
     HARD_RULES,
     assetBlock
-      ? 'One self-contained file under 30 KB (~700 lines). No external URLs, fonts or libraries — the only permitted network reference is /a/ (the asset catalogue).'
-      : 'One self-contained file under 30 KB (~700 lines). No external URLs, fonts, images or libraries.',
+      ? 'One complete self-contained file under 300 KB (keep every requested mechanic and system complete rather than stubbing to save lines). No external URLs, fonts or libraries — the only permitted network reference is /a/ (the asset catalogue).'
+      : 'One complete self-contained file under 300 KB (keep every requested mechanic and system complete rather than stubbing to save lines). No external URLs, fonts, images or libraries.',
     'Show a start screen and wait for the first input before the simulation begins; never start moving on load.',
     options.imageDataUrl ? 'A concept image is attached: match its palette, mood and subject.' : '',
     // The archetype source is a crutch: with an art-direction brief it mostly

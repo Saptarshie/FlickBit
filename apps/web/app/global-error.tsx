@@ -17,15 +17,15 @@ export default function GlobalError({ error, reset }: { error: Error & { digest?
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          background: '#0a0a0a',
-          color: '#f5f5f5',
-          fontFamily: 'system-ui, -apple-system, Segoe UI, sans-serif',
+          background: '#10120f',
+          color: '#fbf9ce',
+          fontFamily: "'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif",
           padding: '24px',
         }}
       >
         <div style={{ maxWidth: 380, textAlign: 'center' }}>
-          <p style={{ fontSize: 15, fontWeight: 600, margin: '0 0 6px' }}>PlayLoop could not start</p>
-          <p style={{ fontSize: 13, color: '#a3a3a3', margin: '0 0 16px', lineHeight: 1.5 }}>
+          <p style={{ fontSize: 15, fontWeight: 700, margin: '0 0 6px' }}>FlickBit could not start</p>
+          <p style={{ fontSize: 13, color: '#9eb08d', margin: '0 0 16px', lineHeight: 1.5 }}>
             Something failed while loading the app itself. Reloading usually fixes it.
           </p>
           <div style={{ display: 'flex', gap: 8, justifyContent: 'center' }}>
@@ -33,13 +33,13 @@ export default function GlobalError({ error, reset }: { error: Error & { digest?
               type="button"
               onClick={reset}
               style={{
-                background: '#10b981',
-                color: '#04110c',
+                background: '#d8f65a',
+                color: '#14170c',
                 border: 0,
                 borderRadius: 10,
                 padding: '10px 16px',
                 fontSize: 13,
-                fontWeight: 600,
+                fontWeight: 700,
               }}
             >
               Try again
@@ -50,9 +50,9 @@ export default function GlobalError({ error, reset }: { error: Error & { digest?
                 window.location.href = '/';
               }}
               style={{
-                background: '#262626',
-                color: '#f5f5f5',
-                border: 0,
+                background: '#20241b',
+                color: '#f7f5e8',
+                border: '1px solid #33392b',
                 borderRadius: 10,
                 padding: '10px 16px',
                 fontSize: 13,

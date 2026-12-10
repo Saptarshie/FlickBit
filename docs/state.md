@@ -3,7 +3,9 @@
 Living document. Update it when a decision changes, a gate is added, or a number
 moves. Everything here is measured on this machine unless marked *estimate*.
 
-Studio recovery updated: 2026-12-03. Engine, catalogue and feed figures below are historical unless a newer measurement is cited.
+Studio recovery and responsive UI updated: 2026-12-03. Engine, catalogue and feed figures below are historical unless a newer measurement is cited.
+
+The responsive release is running on the local stack (web build `SrbnhCQg1st4KIwMSzJOD`). Chromium verified the live LAN feed, real game loading, left rail, and Focus hide/restore. Studio preview geometry was verified on an isolated instance of the same build.
 
 ---
 
@@ -157,6 +159,8 @@ rail/✕/Esc release it.
 | D58 | A failed Studio build retains its brief | interpreting “continue” as an isolated prompt | The original brief goes to the coder and reviewer. This originally saved inputs only; D60 adds execution checkpoints. |
 | D59 | Studio chats are private records separate from posts | storing all chat state on the game row | A chat survives clarification, first-build failure, reload, and removal of its post. Deleting a conversation does not delete a game. The job ID matches the trace reference; history and operator logs have different deletion lifetimes. See `development_docs/studio-reliability.md`. |
 | D60 | Recover the latest unfinished attempt, not a new plan | feeding retry/“continue” back through planning | Resume takes an owner-scoped job ID and copies its private checkpoint into a new attempt. A brief-only rebuild is an explicit action, never the implicit fallback. Migration `0005_studio_checkpoints` and web build `4d1b7ee` verified on the local stack. |
+| D61 | Bound browser playtest independently, with cheap frame samples for 2D | treating a 45-second response timeout as a dead worker | The reported draft exceeded 120 seconds on the old worker and passed all 20 taps in about 21 seconds on the isolated fixed worker. Timeout is resumable and not a game defect. See `development_docs/studio-reliability.md`. |
+| D62 | Fit a single Studio preview to its actual stage; separate desktop play from app controls | two CSS-hidden/shown iframes, an intrinsically 150px-tall preview, and a wide mobile overlay | Wide screens use a left rail and separate details. Focus removes platform controls without reloading the guest. The old 1920×941 layout measured 150px of preview height in the failing browser probe. See `08-frontend-pwa.md`. |
 | D51 | The studio takes a **32k-character brief** | 600 characters | the cap was a text-input guard, not a model limit: it refused a real spec (canvas, WebAudio, phase timings, scoring). The planner, coder and source reviewer all receive the original brief so exact requirements survive planning. |
 | D52 | **64k output tokens** per call, every call | 128k | what was asked for, and enough for a ~200 KB artifact in one completion; the continuation loop still splices a second window on when a file runs longer, so the smaller ceiling costs a round-trip only for the biggest builds |
 | D53 | **Thinking level** is a per-request choice (default/low/medium/high) | one fixed reasoning budget | `reasoning_effort` is accepted by both studio models on this gateway (verified: low/medium/high all 200). "default" sends nothing, so a model that has no such knob is never sent an unknown field |

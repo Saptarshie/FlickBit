@@ -63,7 +63,7 @@ export const PERFORMANCE_RULES = `PERFORMANCE BUDGET (mid-range phone, 60 fps)
 - Never let one bad value kill the frame: every radius passed to arc/ellipse/
   createRadialGradient must be finite and >= 0 (guard with Math.max(0, x) and
   Number.isFinite checks). A NaN freezes the entire game.
-- Target under 300 KB of HTML and under ~900 lines.`;
+- Keep HTML under 300 KB (hard limit 500 KB); prioritize complete gameplay systems over arbitrary line-count cuts.`;
 
 export const QUALITY_BAR = `SHIP BAR
 - Start screen with title, one-line how-to, best score, "TAP TO START".

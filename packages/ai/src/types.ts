@@ -132,6 +132,8 @@ export type GeneratedGame = {
   playtest?: PlaytestSummary | null;
   /** What a multimodal reviewer saw in the screenshots (null when unreviewed). */
   visual?: VisualReview | null;
+  /** Final modular workspace snapshot when built with V2 VFS agent. */
+  vfs?: Record<string, string>;
 };
 
 export type BuildChecks = {
@@ -145,7 +147,7 @@ export type BuildChecks = {
 
 /** Private, versioned execution state; never sent to the browser. */
 export type BuildCheckpoint = {
-  version: 1;
+  version: 1 | 2;
   spec: GameSpec;
   design?: GameDesign | null;
   code?: string;
@@ -153,9 +155,19 @@ export type BuildCheckpoint = {
   required?: BuildChecks;
   visual?: VisualReview | null;
   review?: ReviewReport | null;
-  candidate?: { phase: 'required' | 'quality'; code: string; ludra?: import('./ludra').LudraGame; checks?: BuildChecks };
+  candidate?: {
+    phase: 'required' | 'quality';
+    code: string;
+    ludra?: import('./ludra').LudraGame;
+    checks?: BuildChecks;
+    vfs?: Record<string, string>;
+    chatMessages?: ChatTurnMessage[];
+  };
   journal?: import('./plan').RepairNote[];
   metadata?: GameMetadata;
+  /** Optional v2 modular workspace snapshot & stateful ReAct conversation turns. */
+  vfs?: Record<string, string>;
+  chatMessages?: ChatTurnMessage[];
 };
 
 export function checkpointStage(saved: BuildCheckpoint): PipelineStage | 'delivery' {
@@ -213,12 +225,60 @@ export type GenerationOptions = {
   skipReview?: boolean;
   /** Disable the art-director stage (tests and quick iterations). */
   skipDesign?: boolean;
-  /**
-   * Reuse an existing spec instead of planning again. Follow-up turns pass the
+  /** Reuse an existing spec instead of planning again. Follow-up turns pass the
    * spec the game was built from: re-planning from "add a shield" made the model
-   * reinvent the genre, which then needed a QA repair.
-   */
+   * reinvent the genre, which then needed a QA repair. */
   spec?: GameSpec;
+  /** Enable/disable the V2 Elephant-Goldfish VFS + LSP + ReAct pipeline (useful for A/B ablation). */
+  enableV2Agent?: boolean;
+  /** Prior thread VFS + conversation turns carried over into follow-up modifications. */
+  priorVfs?: Record<string, string>;
+  priorChatMessages?: ChatTurnMessage[];
+};
+
+export type ChatToolDefinition = {
+  type: 'function';
+  function: {
+    name: string;
+    description: string;
+    parameters: Record<string, unknown>;
+  };
+};
+
+export type ChatToolCall = {
+  id: string;
+  type: 'function';
+  function: {
+    name: string;
+    arguments: string;
+  };
+};
+
+export type ChatContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } };
+
+export type ChatTurnMessage =
+  | { role: 'system' | 'user'; content: string | ChatContentPart[] }
+  | { role: 'assistant'; content: string | null; reasoning_content?: string; tool_calls?: ChatToolCall[] }
+  | { role: 'tool'; tool_call_id: string; name?: string; content: string };
+
+export type ChatCompletionResult = {
+  content: string;
+  reasoningContent?: string;
+  toolCalls: ChatToolCall[];
+  finishReason: string;
+  ttftMs?: number;
+};
+
+export type AiCallMeta = {
+  ttftMs?: number;
+  finishReason?: string;
+  continuations?: number;
+  reasoning?: string;
+  toolCallsCount?: number;
+  messagesCount?: number;
+  estimatedPromptTokens?: number;
 };
 
 export interface AiProvider {
@@ -234,7 +294,25 @@ export interface AiProvider {
       effort?: 'low' | 'medium' | 'high';
       /** Reported when the gateway tells us what the call cost. */
       onUsage?: (usage: { prompt: number; completion: number }) => void;
+      /** Dense transport/reasoning telemetry emitted by providers. */
+      onMeta?: (meta: AiCallMeta) => void;
       stage?: string;
+      role?: string;
     },
   ): Promise<string>;
+  generateChat?(
+    messages: ChatTurnMessage[],
+    options?: {
+      tools?: ChatToolDefinition[];
+      toolChoice?: 'auto' | 'none';
+      temperature?: number;
+      maxTokens?: number;
+      signal?: AbortSignal;
+      effort?: 'low' | 'medium' | 'high';
+      onUsage?: (usage: { prompt: number; completion: number }) => void;
+      onMeta?: (meta: AiCallMeta) => void;
+      stage?: string;
+      role?: string;
+    },
+  ): Promise<ChatCompletionResult>;
 }

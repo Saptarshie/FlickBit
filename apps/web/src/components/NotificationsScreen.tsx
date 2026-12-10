@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { api, RequestError } from '../lib/client-api';
+import { paletteFor } from '../lib/palette';
 
 type NotificationRow = {
   id: string;
@@ -41,14 +42,10 @@ export default function NotificationsScreen() {
     retry: false,
   });
 
-  // Opening the tab is the acknowledgement: mark everything read so the badge
-  // can actually clear (nothing used to call this endpoint).
   const unread = data?.unread ?? 0;
   const marking = useRef(false);
   useEffect(() => {
     if (unread === 0 || marking.current) return;
-    // `unread` stays >0 until the refetch lands, so without this guard the
-    // effect re-fires on every render and hammers the endpoint.
     marking.current = true;
     void api
       .post('/api/notifications/read', { all: true })
@@ -57,7 +54,6 @@ export default function NotificationsScreen() {
         void queryClient.invalidateQueries({ queryKey: ['me'] });
       })
       .catch(() => {
-        // Keep the badge honest rather than stuck forever.
         void queryClient.invalidateQueries({ queryKey: ['notifications'] });
       })
       .finally(() => {
@@ -65,23 +61,25 @@ export default function NotificationsScreen() {
       });
   }, [unread, queryClient]);
 
-  if (isLoading) return <div style={{ padding: '0 12px', opacity: 0.6, fontSize: 14 }}>Loading…</div>;
+  if (isLoading) return <div className="fb-narrow-wrap" style={{ color: 'var(--fb-muted)', fontSize: 14 }}>Loading…</div>;
 
   if (isError && error instanceof RequestError && error.status === 401) {
     return (
-      <div style={{ padding: '24px 16px', textAlign: 'center' }}>
-        <div style={{ fontSize: 16, fontWeight: 700 }}>Sign in to see notifications</div>
-        <Link href="/login?next=/notifications" style={{ display: 'inline-block', marginTop: 14, padding: '12px 20px', borderRadius: 24, background: 'linear-gradient(135deg,#7b5cff,#ff3b8d)', color: '#fff', textDecoration: 'none', fontWeight: 700, fontSize: 14 }}>
-          Sign in
-        </Link>
+      <div className="fb-narrow-wrap" style={{ paddingTop: 40, textAlign: 'center' }}>
+        <div style={{ padding: 28, borderRadius: 16, background: 'var(--fb-surface)', border: '1px solid var(--fb-line)' }}>
+          <div style={{ fontSize: 17, fontWeight: 750, color: 'var(--fb-ink-pure)' }}>Sign in to see activity</div>
+          <Link href="/login?next=/notifications" className="fb-primary" style={{ marginTop: 16, padding: '0 22px', fontSize: 14 }}>
+            Sign in
+          </Link>
+        </div>
       </div>
     );
   }
 
   if (isError) {
     return (
-      <div style={{ padding: '0 12px' }}>
-        <button type="button" onClick={() => refetch()} style={{ background: 'none', border: 'none', color: '#8ab4ff', fontSize: 14, padding: 0, cursor: 'pointer' }}>
+      <div className="fb-narrow-wrap">
+        <button type="button" onClick={() => refetch()} className="fb-quiet-button">
           Could not load notifications — retry
         </button>
       </div>
@@ -91,63 +89,73 @@ export default function NotificationsScreen() {
   const items = data?.items ?? [];
 
   if (items.length === 0) {
-    return <div style={{ padding: '0 12px', opacity: 0.65, fontSize: 14 }}>No notifications yet. Likes, comments and new followers show up here.</div>;
+    return (
+      <div className="fb-narrow-wrap">
+        <div style={{ padding: '28px 16px', textAlign: 'center', borderRadius: 14, border: '1px dashed var(--fb-line)', background: 'var(--fb-surface)', color: 'var(--fb-muted)', fontSize: 14 }}>
+          No activity yet. Likes, comments and new followers show up here.
+        </div>
+      </div>
+    );
   }
 
   return (
-    <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
-      {items.map((n) => {
-        const actor = typeof n.data?.actorHandle === 'string' ? n.data.actorHandle : null;
-        const title = typeof n.data?.gameTitle === 'string' ? n.data.gameTitle : null;
-        return (
-          <li
-            key={n.id}
-            style={{
-              display: 'flex',
-              gap: 10,
-              alignItems: 'center',
-              padding: '12px 14px',
-              borderBottom: '1px solid rgba(255,255,255,0.06)',
-              background: n.readAt ? 'transparent' : 'rgba(123,92,255,0.10)',
-            }}
-          >
-            <div
+    <div className="fb-narrow-wrap">
+      <ul style={{ listStyle: 'none', margin: 0, padding: 0, borderRadius: 14, overflow: 'hidden', border: '1px solid var(--fb-line)', background: 'var(--fb-surface)' }}>
+        {items.map((n, index) => {
+          const actor = typeof n.data?.actorHandle === 'string' ? n.data.actorHandle : null;
+          const title = typeof n.data?.gameTitle === 'string' ? n.data.gameTitle : null;
+          const theme = paletteFor(actor ?? 'FlickBit');
+          return (
+            <li
+              key={n.id}
               style={{
-                width: 34,
-                height: 34,
-                borderRadius: 17,
-                background: 'linear-gradient(135deg,#7b5cff,#ff3b8d)',
-                display: 'grid',
-                placeItems: 'center',
-                fontWeight: 700,
-                fontSize: 13,
-                flexShrink: 0,
+                display: 'flex',
+                gap: 12,
+                alignItems: 'center',
+                padding: '13px 16px',
+                borderTop: index === 0 ? 'none' : '1px solid var(--fb-line)',
+                background: n.readAt ? 'transparent' : 'rgba(216, 246, 90, 0.06)',
               }}
             >
-              {(actor ?? 'P').slice(0, 1).toUpperCase()}
-            </div>
-            <div style={{ minWidth: 0, flex: 1 }}>
-              <div style={{ fontSize: 14, lineHeight: '19px' }}>
-                {actor ? (
-                  <Link href={`/u/${actor}`} style={{ color: '#fff', fontWeight: 700, textDecoration: 'none' }}>
-                    @{actor}
-                  </Link>
-                ) : (
-                  <span style={{ fontWeight: 700 }}>PlayLoop</span>
-                )}{' '}
-                {COPY[n.type] ?? n.type}
-                {title ? <span style={{ opacity: 0.8 }}> · {title}</span> : null}
+              <div
+                style={{
+                  width: 36,
+                  height: 36,
+                  borderRadius: 999,
+                  background: theme.avatarBg,
+                  color: theme.avatarInk,
+                  display: 'grid',
+                  placeItems: 'center',
+                  fontWeight: 800,
+                  fontSize: 13,
+                  flexShrink: 0,
+                }}
+              >
+                {(actor ?? 'F').slice(0, 1).toUpperCase()}
               </div>
-              <div style={{ fontSize: 11, opacity: 0.5, marginTop: 2 }}>{timeAgo(n.createdAt)}</div>
-            </div>
-            {n.gameId ? (
-              <Link href={`/g/${n.gameId}`} style={{ color: '#8ab4ff', fontSize: 12, textDecoration: 'none', flexShrink: 0 }}>
-                Open
-              </Link>
-            ) : null}
-          </li>
-        );
-      })}
-    </ul>
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div style={{ fontSize: 14, lineHeight: '19px', color: 'var(--fb-ink-pure)' }}>
+                  {actor ? (
+                    <Link href={`/u/${actor}`} style={{ color: 'var(--fb-ink)', fontWeight: 700, textDecoration: 'none' }}>
+                      @{actor}
+                    </Link>
+                  ) : (
+                    <span style={{ fontWeight: 700, color: 'var(--fb-accent)' }}>FlickBit</span>
+                  )}{' '}
+                  {COPY[n.type] ?? n.type}
+                  {title ? <span style={{ color: 'var(--fb-muted)' }}> · {title}</span> : null}
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--fb-muted)', marginTop: 2 }}>{timeAgo(n.createdAt)}</div>
+              </div>
+              {n.gameId ? (
+                <Link href={`/g/${n.gameId}`} className="fb-quiet-button" style={{ flexShrink: 0 }}>
+                  Open
+                </Link>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
   );
 }

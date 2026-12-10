@@ -1,10 +1,12 @@
 import type { Metadata } from 'next';
+import { headers } from 'next/headers';
 import { notFound } from 'next/navigation';
 import { and, eq } from 'drizzle-orm';
 import * as schema from '@playloop/db';
 import { getDb } from '@/lib/db';
 import { auth } from '../../../auth';
 import { GameShareScreen } from '@/components/GameShareScreen';
+import { playOriginFor } from '@/lib/play-origin';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,6 +23,7 @@ async function loadGame(id: string, viewerId?: string) {
       creatorHandle: schema.users.handle,
       creatorDisplayName: schema.users.displayName,
       artifactSha256: schema.gameVersions.artifactSha256,
+      manifest: schema.gameVersions.manifest,
       posterKey: schema.gameVersions.posterKey,
     })
     .from(schema.games)
@@ -31,7 +34,7 @@ async function loadGame(id: string, viewerId?: string) {
   const row = rows[0];
   if (!row || row.game.deletedAt) return null;
 
-  const playOrigin = process.env.NEXT_PUBLIC_PLAY_ORIGIN || 'http://play.localhost:3001';
+  const playOrigin = playOriginFor((await headers()).get('host'));
 
   let forkedFrom: { id: string; title: string } | null = null;
   if (row.game.forkedFromGameId) {
@@ -52,6 +55,7 @@ async function loadGame(id: string, viewerId?: string) {
       title: row.game.title,
       description: row.game.description,
       tags: row.game.tags ?? [],
+      orientation: (row.manifest as { orientation?: string } | null)?.orientation ?? row.game.orientation,
       counts: {
         likes: row.game.likeCount,
         saves: row.game.saveCount,
@@ -97,21 +101,21 @@ async function loadViewerState(gameId: string, creatorId: string, viewerId?: str
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
   const { id } = await params;
   const loaded = await loadGame(id);
-  if (!loaded) return { title: 'Game not found — PlayLoop' };
+  if (!loaded) return { title: 'Game not found — FlickBit' };
   const { game } = loaded;
   return {
-    title: `${game.title} — PlayLoop`,
-    description: game.description || `Play ${game.title} on PlayLoop.`,
+    title: `${game.title} — FlickBit`,
+    description: game.description || `Play ${game.title} on FlickBit.`,
     openGraph: {
-      title: `${game.title} — PlayLoop`,
-      description: game.description || `Play ${game.title} on PlayLoop.`,
+      title: `${game.title} — FlickBit`,
+      description: game.description || `Play ${game.title} on FlickBit.`,
       type: 'website',
       images: game.posterUrl ? [{ url: game.posterUrl }] : undefined,
     },
     twitter: {
       card: game.posterUrl ? 'summary_large_image' : 'summary',
-      title: `${game.title} — PlayLoop`,
-      description: game.description || `Play ${game.title} on PlayLoop.`,
+      title: `${game.title} — FlickBit`,
+      description: game.description || `Play ${game.title} on FlickBit.`,
     },
   };
 }

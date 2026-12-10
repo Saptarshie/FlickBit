@@ -26,6 +26,8 @@ export async function extractOrGenerateMetadata(
       const resp = await provider.generateText(prompt, {
         systemPrompt: METADATA_SYSTEM_PROMPT,
         temperature: 0.5,
+        effort: 'low',
+        stage: 'metadata',
       });
       const cleaned = resp.replace(/```json/g, '').replace(/```/g, '').trim();
       const parsed = JSON.parse(cleaned);

@@ -1,2 +1,2 @@
-{ "name": "PlayLoop", "short_name": "PlayLoop", "start_url": "/", "display": "standalone",
-  "orientation": "portrait", "background_color": "#0b0b10", "theme_color": "#0b0b10", "icons": [] }
+{ "name": "FlickBit", "short_name": "FlickBit", "start_url": "/", "display": "standalone",
+  "orientation": "any", "background_color": "#111210", "theme_color": "#151614", "icons": [] }

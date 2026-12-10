@@ -144,6 +144,7 @@ export async function fetchFeedPage(
       manifest = {};
     }
     const posterUrl = r.posterKey ? `/api/media/${r.posterKey}` : null;
+    const orientation = manifest['orientation'];
 
     cards.push({
       id: String(r.id),
@@ -158,6 +159,7 @@ export async function fetchFeedPage(
       },
       artifactUrl,
       posterUrl,
+      ...(orientation === 'portrait' || orientation === 'landscape' || orientation === 'any' ? { orientation } : {}),
       ...(typeof manifest['controls'] === 'string' ? { controls: manifest['controls'] } : {}),
       ...(typeof manifest['hint'] === 'string' ? { hint: manifest['hint'] } : {}),
       ...(typeof manifest['runtime'] === 'string' ? { runtime: manifest['runtime'] } : {}),

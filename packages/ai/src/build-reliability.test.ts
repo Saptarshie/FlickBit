@@ -252,4 +252,90 @@ describe('build reliability', () => {
     expect(input).toContain('Create a procedural intersection game');
     expect(input).toContain('continue');
   });
+
+  it('iterates back and forth with the quality reviewer across multiple rounds until critical issues clear', async () => {
+    const crit1 = JSON.stringify({ verdict: 'revise', issues: [{ severity: 'critical', issue: 'Missing signal controls', fix: 'Add signal controls' }] });
+    const crit2 = JSON.stringify({ verdict: 'revise', issues: [{ severity: 'critical', issue: 'Missing cars on lanes', fix: 'Draw cars on lanes' }] });
+    const ship = JSON.stringify({ verdict: 'ship', summary: 'All clear', issues: [] });
+    const step1 = original.replace('Shift the lights', 'Signal controls ready');
+    const step2 = step1.replace('Signal controls ready', 'Signal controls + cars ready');
+    const provider = scripted(
+      original,
+      crit1,
+      localEdit('Shift the lights', 'Signal controls ready'),
+      crit2,
+      localEdit('Signal controls ready', 'Signal controls + cars ready'),
+      ship,
+    );
+    const result = await runGenerationPipeline({ ...options, smoke: async () => smokePass }, provider);
+    expect(result.code).toBe(step2);
+    expect(result.repairsCount).toBe(2);
+    expect(result.review?.verdict).toBe('ship');
+  });
+
+  it('recovers from an over-limit local patch during quality review using a full-document fallback', async () => {
+    const crit = JSON.stringify({ verdict: 'revise', issues: [{ severity: 'critical', issue: 'Missing cars', fix: 'Render cars' }] });
+    const ship = JSON.stringify({ verdict: 'ship', summary: 'Cars visible', issues: [] });
+    const fixedHtml = original.replace('Shift the lights', 'Cars streaming on four lanes');
+    const tooManyEdits = JSON.stringify({ edits: Array.from({ length: 33 }, (_, i) => ({ before: `x${i}`, after: `y${i}` })) });
+    const provider = scripted(original, crit, tooManyEdits, fixedHtml, ship);
+    const result = await runGenerationPipeline({ ...options, smoke: async () => smokePass }, provider);
+    expect(result.code).toBe(fixedHtml);
+    expect(result.repairsCount).toBe(2);
+  });
+
+  it('retries quality repair when the first candidate breaks runtime verification', async () => {
+    const crit = JSON.stringify({ verdict: 'revise', issues: [{ severity: 'critical', issue: 'Missing HUD', fix: 'Add HUD' }] });
+    const ship = JSON.stringify({ verdict: 'ship', summary: 'Verified', issues: [] });
+    const brokenDraft = original.replace('Shift the lights', 'Broken HUD');
+    const fixedDraft = original.replace('Shift the lights', 'Working HUD');
+    const smoke = vi.fn(async (html: string) => ({
+      ...smokePass,
+      pass: html !== brokenDraft,
+      uncaught: html === brokenDraft ? ['HUD crashed'] : [],
+    }));
+    const provider = scripted(
+      original,
+      crit,
+      localEdit('Shift the lights', 'Broken HUD'),
+      localEdit('Shift the lights', 'Working HUD'),
+      ship,
+    );
+    const result = await runGenerationPipeline({ ...options, smoke }, provider);
+    expect(result.code).toBe(fixedDraft);
+    expect(result.repairsCount).toBe(2);
+  });
+
+  it('preserves blocking quality candidate and surfaces worker unavailability instead of discarding it', async () => {
+    const crit = JSON.stringify({ verdict: 'revise', issues: [{ severity: 'critical', issue: 'Win broken', fix: 'Track unique rooms' }] });
+    const fixedDraft = original.replace('Shift the lights', 'Unique rooms tracked');
+    let saved: BuildCheckpoint | undefined;
+    const saveCheckpoint = async (value: BuildCheckpoint) => { saved = JSON.parse(JSON.stringify(value)); };
+    const smoke = vi.fn(async (html: string) => {
+      if (html === fixedDraft) throw new Error('The browser smoke timed out');
+      return smokePass;
+    });
+    const provider = scripted(original, crit, localEdit('Shift the lights', 'Unique rooms tracked'));
+    await expect(runGenerationPipeline({ ...options, smoke, saveCheckpoint }, provider))
+      .rejects.toThrow('The browser smoke timed out');
+    expect(saved?.candidate?.phase).toBe('quality');
+    expect(saved?.candidate?.code).toBe(fixedDraft);
+    expect(provider.generateText).toHaveBeenCalledTimes(3);
+  });
+
+  it('surfaces billing/key 403 errors from review instead of masking them behind stale review defects', async () => {
+    const crit = JSON.stringify({ verdict: 'revise', issues: [{ severity: 'critical', issue: 'Win broken', fix: 'Fix win' }] });
+    let call = 0;
+    const provider = {
+      generateText: vi.fn(async () => {
+        call += 1;
+        if (call === 1) return original;
+        if (call === 2) return crit;
+        if (call === 3) return localEdit('Shift the lights', 'Win fixed');
+        throw new Error('LLM request failed (403): Key limit exceeded');
+      }),
+    };
+    await expect(runGenerationPipeline({ ...options, smoke: async () => smokePass }, provider))
+      .rejects.toThrow(/403.*Key limit exceeded/i);
+  });
 });

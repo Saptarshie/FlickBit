@@ -1,5 +1,11 @@
 # Studio build reliability
 
+## 2026-12-03 incident: playtest reported unavailable
+
+Build `be7d0026-9c1b-4122-9a13-a15de05b4c3b` completed coding, a static repair, and browser smoke. The independent 45-second HTTP deadline then canceled the wait for playtest and mislabeled it as worker unavailability. A read-only replay of the saved repair candidate exceeded 120 seconds against the old worker. With downsampled 2D canvas sampling, the same draft passed all 20 taps in about 21 seconds on an isolated worker, without another model call. This is one artifact, not a latency estimate for all games.
+
+The worker now bounds playtest separately (90 seconds), cancels browser work on disconnect, and reports capture/deadline failures separately from game defects. Studio allows 100 seconds for the worker response and prompts resume on timeout. WebGL and DOM-only games still use compositor capture. This fix does not change the model deadlines.
+
 ## 2026-12-03 incident: GRIDLOCK
 
 Build `56b1f5c9-e13f-43fc-8238-25d7ee5435ce` saved its chat but not execution state. Its trace shows the plan at ~7 s and art direction at ~30 s; the coding model call reached its 170 s limit at ~200 s overall, before there was a completed draft for that attempt. The button submitted the same brief as a new attempt. A separate “continue” request included the earlier traffic brief, but called the planner again, which selected the `snake` template. The trace proves the template changed, not that a playable Snake game was published.

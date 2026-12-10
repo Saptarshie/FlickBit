@@ -27,6 +27,7 @@
     "probe:visual": "tsx scripts/probe-visual.ts",
     "ingest:assets": "tsx scripts/ingest-assets.ts",
     "verify:input": "node scripts/verify-input.mjs",
+    "verify:ui": "node scripts/verify-responsive-ui.mjs",
     "traces": "node scripts/trace-report.mjs"
   },
   "devDependencies": {

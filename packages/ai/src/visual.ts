@@ -38,6 +38,8 @@ export type VisualReviewInput = {
   spec: GameSpec;
   /** The description the player will read on the card. */
   description?: string;
+  /** Full creator brief (truncated if massive) so visual expectations match the user's spec. */
+  creatorBrief?: string;
   provider: AiProvider;
 };
 
@@ -84,6 +86,7 @@ export async function reviewVisual(input: VisualReviewInput): Promise<VisualRevi
 
   const prompt = [
     `The creator asked for: "${input.spec.concept}"`,
+    input.creatorBrief ? `Creator brief details (explicit visual/layout/HUD/control requirements): ${input.creatorBrief.slice(0, 4000)}` : '',
     `The card will say: "${input.description ?? input.spec.title}"`,
     `Core mechanic: ${input.spec.coreMechanic}`,
     `Controls: ${input.spec.controls}`,
@@ -103,6 +106,7 @@ export async function reviewVisual(input: VisualReviewInput): Promise<VisualRevi
     const raw = await input.provider.generateText(prompt, {
       systemPrompt: SYSTEM,
       temperature: 0.2,
+      stage: 'visual',
       images,
     });
     const json = raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1);

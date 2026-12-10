@@ -408,4 +408,31 @@ describe('POST /api/studio/generate', () => {
     const json = await res.json();
     expect(json.error.code).toBe('missing_source');
   });
+
+  it('renames an owned studio chat and blocks stranger renames', async () => {
+    const { POST } = await import('../app/api/studio/clarify/route');
+    const thread = await import('../app/api/studio/thread/route');
+    const clarify = await POST(new NextRequest('http://localhost:3000/api/studio/clarify', {
+      method: 'POST', body: JSON.stringify({ prompt: 'Original chat title' }),
+    }));
+    const { threadId } = await clarify.json() as { threadId: string };
+
+    const renamed = await thread.PATCH(new NextRequest('http://localhost:3000/api/studio/thread', {
+      method: 'PATCH',
+      body: JSON.stringify({ threadId, title: 'Renamed Orbit Golf' }),
+    }), undefined as never);
+    expect(renamed.status).toBe(200);
+    expect((await renamed.json()).data).toEqual({ id: threadId, title: 'Renamed Orbit Golf' });
+
+    const list = await thread.GET(new NextRequest('http://localhost:3000/api/studio/thread'), undefined as never);
+    expect((await list.json()).data.threads).toContainEqual(expect.objectContaining({ id: threadId, title: 'Renamed Orbit Golf' }));
+
+    const [stranger] = await db.insert(schema.users).values({ handle: 'stranger_rename', displayName: 'Stranger', email: 'stranger_rename@example.com' }).returning();
+    authState.user = stranger!;
+    const forbidden = await thread.PATCH(new NextRequest('http://localhost:3000/api/studio/thread', {
+      method: 'PATCH',
+      body: JSON.stringify({ threadId, title: 'Hijacked' }),
+    }), undefined as never);
+    expect(forbidden.status).toBe(404);
+  });
 });

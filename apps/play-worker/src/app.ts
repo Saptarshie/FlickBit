@@ -5,9 +5,9 @@ import path from 'node:path';
 import express from 'express';
 import { extractManifest } from '@playloop/gamekit';
 import { runSmokeTest } from '@playloop/gamekit/smoke';
-import { playtest } from '@playloop/gamekit/playtest';
+import { playtest, PlaytestCaptureError } from '@playloop/gamekit/playtest';
 import { captureFrames } from '@playloop/gamekit/capture';
-import { RUNTIMES, SHIM_SOURCE, type RuntimeId, runtimeFileName } from '@playloop/sdk';
+import { PLAYTEST_WORKER_BUDGET_MS, RUNTIMES, SHIM_SOURCE, type RuntimeId, runtimeFileName } from '@playloop/sdk';
 
 /** The exact CSP required on the play origin (docs/03-game-artifact-spec.md). */
 // `frame-ancestors` pins who may embed an artifact: without it any site could
@@ -246,14 +246,18 @@ export function createApp(opts: { artifactsDir: string; runtimesDir?: string; as
     next();
   };
 
-  app.post('/internal/smoke', internalOnly, express.json({ limit: '1mb' }), async (req, res) => {
+  app.post('/internal/smoke', internalOnly, express.json({ limit: '2mb' }), async (req, res) => {
     const html = typeof req.body?.html === 'string' ? req.body.html : '';
     if (!html) {
       res.status(400).json({ error: { code: 'missing_html', message: 'Send { html }' } });
       return;
     }
+    const disconnect = new AbortController();
+    const onClose = () => disconnect.abort();
+    res.once('close', onClose);
+    const deadline = AbortSignal.timeout(PLAYTEST_WORKER_BUDGET_MS);
     try {
-      const report = await runSmokeTest(html, { timeoutMs: 30_000 });
+      const report = await runSmokeTest(html, { timeoutMs: 60_000, signal: AbortSignal.any([deadline, disconnect.signal]) });
       res.status(200).json({
         pass: report.pass,
         fps: report.fps,
@@ -263,7 +267,14 @@ export function createApp(opts: { artifactsDir: string; runtimesDir?: string; as
         uncaught: report.uncaught.slice(0, 5),
       });
     } catch (err) {
+      if (disconnect.signal.aborted) return;
+      if (deadline.aborted) {
+        res.status(504).json({ error: { code: 'smoke_timeout' } });
+        return;
+      }
       res.status(500).json({ error: { code: 'smoke_failed', message: err instanceof Error ? err.message : String(err) } });
+    } finally {
+      res.off('close', onClose);
     }
   });
 
@@ -278,18 +289,29 @@ export function createApp(opts: { artifactsDir: string; runtimesDir?: string; as
    * play this" — taps move the world, the run reaches an end, and a tap after
    * the end starts a new one.
    */
-  app.post('/internal/playtest', internalOnly, express.json({ limit: '1mb' }), async (req, res) => {
+  app.post('/internal/playtest', internalOnly, express.json({ limit: '2mb' }), async (req, res) => {
     const html = typeof req.body?.html === 'string' ? req.body.html : '';
     const scoring = req.body?.scoring === 'none' || req.body?.scoring === 'lower' ? req.body.scoring : 'higher';
     if (!html) {
       res.status(400).json({ error: { code: 'missing_html', message: 'Send { html }' } });
       return;
     }
+    const disconnect = new AbortController();
+    const onClose = () => disconnect.abort();
+    res.once('close', onClose);
+    const deadline = AbortSignal.timeout(PLAYTEST_WORKER_BUDGET_MS);
     try {
-      const report = await playtest(html, { scoring });
+      const report = await playtest(html, { scoring, signal: AbortSignal.any([deadline, disconnect.signal]) });
       res.status(200).json(report);
     } catch (err) {
+      if (disconnect.signal.aborted) return;
+      if (deadline.aborted || err instanceof PlaytestCaptureError) {
+        res.status(504).json({ error: { code: deadline.aborted ? 'playtest_timeout' : 'playtest_capture_timeout' } });
+        return;
+      }
       res.status(500).json({ error: { code: 'playtest_failed', message: err instanceof Error ? err.message : String(err) } });
+    } finally {
+      res.off('close', onClose);
     }
   });
 
@@ -297,17 +319,28 @@ export function createApp(opts: { artifactsDir: string; runtimesDir?: string; as
    * Screenshots for the visual reviewer. Same isolation as the other gates, and
    * the same rule: only this process may own a browser.
    */
-  app.post('/internal/capture', internalOnly, express.json({ limit: '1mb' }), async (req, res) => {
+  app.post('/internal/capture', internalOnly, express.json({ limit: '2mb' }), async (req, res) => {
     const html = typeof req.body?.html === 'string' ? req.body.html : '';
     if (!html) {
       res.status(400).json({ error: { code: 'missing_html', message: 'Send { html }' } });
       return;
     }
+    const disconnect = new AbortController();
+    const onClose = () => disconnect.abort();
+    res.once('close', onClose);
+    const deadline = AbortSignal.timeout(PLAYTEST_WORKER_BUDGET_MS);
     try {
-      const frames = await captureFrames(html);
+      const frames = await captureFrames(html, { signal: AbortSignal.any([deadline, disconnect.signal]) });
       res.status(200).json(frames);
     } catch (err) {
+      if (disconnect.signal.aborted) return;
+      if (deadline.aborted) {
+        res.status(504).json({ error: { code: 'capture_timeout' } });
+        return;
+      }
       res.status(500).json({ error: { code: 'capture_failed', message: err instanceof Error ? err.message : String(err) } });
+    } finally {
+      res.off('close', onClose);
     }
   });
 
